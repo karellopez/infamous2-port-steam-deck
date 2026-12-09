@@ -430,6 +430,9 @@ if run_setup --disc "$disc" "${args[@]}"; then
     mins="$(sed -n 's/^== done in \([0-9]*\) min.*/\1/p' "$log" | tail -n 1)"
     case "$pgo_line" in
         "used ("*) how="Ready to play, optimised." ;;
+        "not used: the shipped training files are for "*)   # (tools/setup.sh: profiles for another kind of PC, "only_on")
+            how="${pgo_line#not used: the shipped training files are for }"
+            how="Ready to play, built the normal way: this release's optimisation profiles are for ${how%% (*}." ;;
         "not used: "*) how="Ready to play. The optimised build didn't work this time (${pgo_line#not used: }), so the game was built the normal way." ;;
         *) how="Ready to play." ;;
     esac

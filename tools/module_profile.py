@@ -35,6 +35,10 @@ asset    the module_profile entry of tools/slim_assets.json: the same text gzipp
          (tools/make_slim_assets.py), so Linux, which compiles its own engine, does not download the Windows engine zip.
          --key engine_profile: the same for an engine profile (Linux compiles the engine too: tools/setup.sh gives it
          to PORT_ENGINE_PGO). An entry of the same form; a release without one ships none (nothing printed).
+         "only_on": "steam-deck" in an entry (2026-12-09, the Steam Deck fork's profiles): that profile is for a Steam
+         Deck only (board vendor Valve, the check tools/setup.sh's engine flags use). Elsewhere asset prints
+         "only_on steam-deck <name>" instead of its URL, and setup neither downloads nor uses it. An entry without
+         the key: every PC, as before. PORT_TEST_BOARD_VENDOR=<text> stands for the board vendor (tests only).
 """
 import argparse
 import gzip
@@ -175,10 +179,30 @@ def prepare(text, out, tool, abi="msvc"):
     print(f"  module profile ready: {out}{note}")
 
 
+BOARD_VENDOR = "/sys/devices/virtual/dmi/id/board_vendor"
+
+
+def steam_deck():
+    """a Steam Deck: the board vendor is Valve (tools/setup.sh's engine flags check the same file). Tests only:
+    PORT_TEST_BOARD_VENDOR=<text> stands for the file's content (=none: another PC's path, on a Deck)."""
+    v = os.environ.get("PORT_TEST_BOARD_VENDOR")
+    if v is None:
+        try:
+            with open(BOARD_VENDOR, encoding="utf-8", errors="replace") as f:
+                v = f.read()
+        except OSError:
+            v = ""
+    return v.rstrip("\n") == "Valve"
+
+
+ONLY_ON = {"steam-deck": steam_deck}   # an entry's "only_on" values; an unknown value matches no PC
+
+
 def asset(key="module_profile"):
     """Linux setup: the release's module profile ("<url> <sha256> <name>"), from tools/slim_assets.json's
     "module_profile" (a key of its own, not in "assets": Windows' Setup takes the copy inside the engine zip), or its
-    engine profile ("engine_profile"); nothing when the manifest has none. PORT_SETUP_RELEASES=<base url> as for Windows' assets (tools/slim_tools.ps1)."""
+    engine profile ("engine_profile"); nothing when the manifest has none. PORT_SETUP_RELEASES=<base url> as for Windows' assets (tools/slim_tools.ps1).
+    An entry for one kind of PC only ("only_on") on another PC: "only_on <value> <name>" (no URL: not downloaded)."""
     try:
         with open(os.path.join(ROOT, "tools", "slim_assets.json"), encoding="utf-8") as f:
             m = json.load(f)
@@ -187,6 +211,10 @@ def asset(key="module_profile"):
     e = m.get(key) or {}
     rel = e.get("release") or m.get("release")
     if e.get("name") and e.get("sha256") and rel:
+        only = e.get("only_on")
+        if only and not ONLY_ON.get(only, lambda: False)():
+            print("only_on", only, e["name"])
+            return
         # (release v0.6.4-deck1) the Steam Deck fork's releases hold its profiles; Windows' assets stay upstream's
         base = (os.environ.get("PORT_SETUP_RELEASES") or "https://github.com/karellopez/infamous2-port-steam-deck/releases/download").rstrip("/")
         print(f"{base}/{rel}/{e['name']}", e["sha256"].lower(), e["name"])
