@@ -24,7 +24,7 @@ usage: j218_relift.py <name> <start> <end> <continuation> <jump table spec> [ent
   right); <name>_body(ctx) = <name>_at(ctx, 0)."""
 import os, re, sys
 
-D = "/home/deck/JP_games/Infamous_2_pc/infamous2-port-dev"
+D = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))   # the port's root
 sys.path.insert(0, os.path.join(D, "engine/tools"))
 import spu_lifter as L                                   # noqa: E402
 
