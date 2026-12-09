@@ -113,7 +113,8 @@
   "sha256": "E7B9BCBBDFBA62352AC7F815FE52AEB61770F968B6E8A29762ACCE21A654AD2B",
   "use": "tools/setup.sh: tools/module_profile.py prepare --abi itanium, then the module's -fprofile-use",
   "trained": "on a Steam Deck (the fork's profile mg22r: Linux names; Windows' Setup keeps the engine zip's own)",
-  "release": "v0.6.4-deck1"
+  "release": "v0.6.4-deck1",
+  "only_on": "steam-deck"
  },
  "engine_profile": {
   "name": "Infamous2Recomp-engine-profile-deck1.proftext.gz",
@@ -121,6 +122,7 @@
   "sha256": "4E28369EF45A53BCB5979746FE82A302ADE65054FE66C06231DD8785BE47928D",
   "use": "tools/setup.sh (Linux): tools/module_profile.py prepare, then the engine's -fprofile-use (PORT_ENGINE_PGO)",
   "trained": "on a Steam Deck (mg22r), with the engine at -march=znver2 -ffp-contract=off (setup.sh sets them on a Deck)",
-  "release": "v0.6.4-deck1"
+  "release": "v0.6.4-deck1",
+  "only_on": "steam-deck"
  }
 }
