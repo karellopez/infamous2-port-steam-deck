@@ -108,10 +108,19 @@
  ],
  "release_note": "each asset names the release that holds it (\"release\"): the engine is new in v0.6.3, the compiler is v0.6.1's, Python and pycryptodome are v0.6.0's",
  "module_profile": {
-  "name": "Infamous2Game-module-profile.proftext.gz",
-  "size": 1002487,
-  "sha256": "115350E02C5E3ECFF8467CDAD9D7BF4C15FB677889B39CF7648F65D5AE642DDF",
+  "name": "Infamous2Game-module-profile-deck1.proftext.gz",
+  "size": 1894982,
+  "sha256": "E7B9BCBBDFBA62352AC7F815FE52AEB61770F968B6E8A29762ACCE21A654AD2B",
   "use": "tools/setup.sh: tools/module_profile.py prepare --abi itanium, then the module's -fprofile-use",
-  "release": "v0.6.4"
+  "trained": "on a Steam Deck (the fork's profile mg22r: Linux names; Windows' Setup keeps the engine zip's own)",
+  "release": "v0.6.4-deck1"
+ },
+ "engine_profile": {
+  "name": "Infamous2Recomp-engine-profile-deck1.proftext.gz",
+  "size": 1209735,
+  "sha256": "4E28369EF45A53BCB5979746FE82A302ADE65054FE66C06231DD8785BE47928D",
+  "use": "tools/setup.sh (Linux): tools/module_profile.py prepare, then the engine's -fprofile-use (PORT_ENGINE_PGO)",
+  "trained": "on a Steam Deck (mg22r), with the engine at -march=znver2 -ffp-contract=off (setup.sh sets them on a Deck)",
+  "release": "v0.6.4-deck1"
  }
 }

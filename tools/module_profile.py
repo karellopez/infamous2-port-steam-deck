@@ -187,7 +187,8 @@ def asset(key="module_profile"):
     e = m.get(key) or {}
     rel = e.get("release") or m.get("release")
     if e.get("name") and e.get("sha256") and rel:
-        base = (os.environ.get("PORT_SETUP_RELEASES") or "https://github.com/SamiEnazi/infamous2-port/releases/download").rstrip("/")
+        # (release v0.6.4-deck1) the Steam Deck fork's releases hold its profiles; Windows' assets stay upstream's
+        base = (os.environ.get("PORT_SETUP_RELEASES") or "https://github.com/karellopez/infamous2-port-steam-deck/releases/download").rstrip("/")
         print(f"{base}/{rel}/{e['name']}", e["sha256"].lower(), e["name"])
 
 
