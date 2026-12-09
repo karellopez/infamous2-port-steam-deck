@@ -814,20 +814,28 @@ if [ $pgo = 0 ]; then
     step 7 "translating and compiling the game (the long part: 15-60 minutes; each part says what it is and how far it is)"
     # The release's module profile (tools/module_profile.py): PGO counts trained ONCE on the port's PC, shipped as a
     # release asset (SHA-256 checked) and given Linux's function names here; nothing runs the game. PORT_MODULE_PROFILE=
-    # <.proftext[.gz]> takes a local one (tests), PORT_SHIPPED_PGO=0 none.
-    mp=""; mpwhy="this version has no module profile"; mptext="${PORT_MODULE_PROFILE:-}"
-    if [ "${PORT_SHIPPED_PGO:-1}" = 0 ]; then mpwhy="PORT_SHIPPED_PGO=0"; mptext=""
-    elif [ -z "$mptext" ]; then
-        read -r mpurl mpsha mpname <<<"$("$venv/bin/python" -I "$root/tools/module_profile.py" asset 2>/dev/null)" || true
-        if [ -n "${mpname:-}" ]; then
-            mptext="$dl/$mpname"
-            if [ ! -f "$mptext" ] || [ "$(sha256sum "$mptext" | cut -c1-64)" != "$mpsha" ]; then
-                echo "  downloading the release's module profile ($mpname)"
-                if curl -fsSL --retry 2 --connect-timeout 30 -A "inFAMOUS2-port-setup" -o "$mptext.part" "$mpurl" \
-                   && [ "$(sha256sum "$mptext.part" | cut -c1-64)" = "$mpsha" ]; then mv -f "$mptext.part" "$mptext"
-                else rm -f "$mptext.part"; mptext=""; mpwhy="its download failed ($mpurl)"; fi
-            fi
+    # <.proftext[.gz]> takes a local one (tests), PORT_SHIPPED_PGO=0 none. The same for the engine when the release ships
+    # an engine profile too (slim_assets.json "engine_profile"; PORT_ENGINE_PROFILE=<.proftext[.gz]> a local one): it goes
+    # to PORT_ENGINE_PGO; without one the engine is compiled the normal way, as before.
+    # relprof <key>: the release's profile <key> downloaded into tools-cache/dl (SHA-256 checked) -> rptext, else "" + rpwhy
+    relprof() {
+        local url="" sha="" name=""; rptext=""; rpwhy="this version has no ${1%_profile} profile"
+        read -r url sha name <<<"$("$venv/bin/python" -I "$root/tools/module_profile.py" asset --key "$1" 2>/dev/null)" || true
+        [ -n "$name" ] || return 0
+        rptext="$dl/$name"
+        if [ ! -f "$rptext" ] || [ "$(sha256sum "$rptext" | cut -c1-64)" != "$sha" ]; then
+            echo "  downloading the release's ${1%_profile} profile ($name)"
+            if curl -fsSL --retry 2 --connect-timeout 30 -A "inFAMOUS2-port-setup" -o "$rptext.part" "$url" \
+               && [ "$(sha256sum "$rptext.part" | cut -c1-64)" = "$sha" ]; then mv -f "$rptext.part" "$rptext"
+            else rm -f "$rptext.part"; rptext=""; rpwhy="its download failed ($url)"; fi
         fi
+    }
+    mp=""; mpwhy="this version has no module profile"; mptext="${PORT_MODULE_PROFILE:-}"
+    ep=""; eptext="${PORT_ENGINE_PROFILE:-}"
+    if [ "${PORT_SHIPPED_PGO:-1}" = 0 ]; then mpwhy="PORT_SHIPPED_PGO=0"; mptext=""; eptext=""
+    else
+        if [ -z "$mptext" ]; then relprof module_profile; mptext="$rptext"; mpwhy="$rpwhy"; fi
+        if [ -z "$eptext" ]; then relprof engine_profile; eptext="$rptext"; fi
     fi
     if [ -n "$mptext" ]; then
         mp="$root/work/pgo-setup/release-$(sha256sum "$mptext" | cut -c1-12).profdata"
@@ -835,8 +843,15 @@ if [ $pgo = 0 ]; then
         "$venv/bin/python" -I "$root/tools/module_profile.py" prepare --text "$mptext" --out "$mp" --abi itanium \
             --llvm-profdata "$cache/llvm/bin/llvm-profdata" || { mp=""; mpwhy="this LLVM could not read it"; }
     fi
-    if [ -n "$mp" ] && PORT_PGO="use:$mp" "$venv/bin/python" -I "$root/tools/rebuild.py"; then
+    if [ -n "$mp" ] && [ -n "$eptext" ]; then
+        ep="$root/work/pgo-setup/shipped-engine-$(sha256sum "$eptext" | cut -c1-12).profdata"
+        for f in "$root"/work/pgo-setup/shipped-engine-*.profdata; do [ "$f" = "$ep" ] || rm -f "$f"; done
+        "$venv/bin/python" -I "$root/tools/module_profile.py" prepare --text "$eptext" --out "$ep" --abi itanium \
+            --llvm-profdata "$cache/llvm/bin/llvm-profdata" || ep=""
+    fi
+    if [ -n "$mp" ] && PORT_PGO="use:$mp" PORT_ENGINE_PGO="${ep:+use:$ep}" "$venv/bin/python" -I "$root/tools/rebuild.py"; then
         echo "  pgo: used (the release's profile, trained once on the port's PC; nothing ran here)"
+        if [ -n "$ep" ]; then echo "  pgo: the engine is optimised too (the release's engine profile)"; fi
         echo "used (the release's profile)" > "$root/work/setup-pgo"
     else
         if [ -n "$mp" ]; then mpwhy="the compile with it failed (work/logs/module.log)"; echo "  $mpwhy: compiling the game the normal way"; fi

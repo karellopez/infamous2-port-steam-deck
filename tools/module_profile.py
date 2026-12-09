@@ -4,7 +4,8 @@
     python -I tools/module_profile.py prepare --text <...>/Infamous2Game.proftext[.gz] --out work/pgo-setup/release-<sha>.profdata
                                               [--abi itanium]
     python -I tools/module_profile.py check   --profdata <file.profdata> [--port work/port] [--jobs 8] [--host linux]
-    python -I tools/module_profile.py asset   (Linux setup: "<url> <sha256> <name>" of the release's profile, or nothing)
+    python -I tools/module_profile.py asset [--key engine_profile]   (Linux setup: "<url> <sha256> <name>" of the release's
+                                              profile, or nothing)
 
 Players' Setup never runs the game: the release's module profile comes inside the prebuilt-engine zip
 (tools/make_slim_assets.py --module-profile, SHA-256 checked like the engine), and Setup compiles the game module with
@@ -32,6 +33,8 @@ check    a developer check: compiles every module unit with the profile and coun
          x86_64-linux-gnu against work/crossplat/sysroot (PORT_LINUX_SYSROOT), as tools/linux_syncheck.py does.
 asset    the module_profile entry of tools/slim_assets.json: the same text gzipped, a release asset of its own
          (tools/make_slim_assets.py), so Linux, which compiles its own engine, does not download the Windows engine zip.
+         --key engine_profile: the same for an engine profile (Linux compiles the engine too: tools/setup.sh gives it
+         to PORT_ENGINE_PGO). An entry of the same form; a release without one ships none (nothing printed).
 """
 import argparse
 import gzip
@@ -172,16 +175,16 @@ def prepare(text, out, tool, abi="msvc"):
     print(f"  module profile ready: {out}{note}")
 
 
-def asset():
+def asset(key="module_profile"):
     """Linux setup: the release's module profile ("<url> <sha256> <name>"), from tools/slim_assets.json's
-    "module_profile" (a key of its own, not in "assets": Windows' Setup takes the copy inside the engine zip);
-    nothing when the manifest has none. PORT_SETUP_RELEASES=<base url> as for Windows' assets (tools/slim_tools.ps1)."""
+    "module_profile" (a key of its own, not in "assets": Windows' Setup takes the copy inside the engine zip), or its
+    engine profile ("engine_profile"); nothing when the manifest has none. PORT_SETUP_RELEASES=<base url> as for Windows' assets (tools/slim_tools.ps1)."""
     try:
         with open(os.path.join(ROOT, "tools", "slim_assets.json"), encoding="utf-8") as f:
             m = json.load(f)
     except (OSError, ValueError):
         return
-    e = m.get("module_profile") or {}
+    e = m.get(key) or {}
     rel = e.get("release") or m.get("release")
     if e.get("name") and e.get("sha256") and rel:
         base = (os.environ.get("PORT_SETUP_RELEASES") or "https://github.com/SamiEnazi/infamous2-port/releases/download").rstrip("/")
@@ -263,10 +266,11 @@ def main():
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--llvm-profdata")
     ap.add_argument("--abi", choices=("msvc", "itanium"), default="msvc")
+    ap.add_argument("--key", choices=("module_profile", "engine_profile"), default="module_profile")
     ap.add_argument("--host", choices=("windows", "linux"), default="windows" if os.name == "nt" else "linux")
     a = ap.parse_args()
     if a.cmd == "asset":
-        return asset()
+        return asset(a.key)
     tool = llvm_profdata(a.llvm_profdata)
     if a.cmd == "export":
         if not (a.profdata and a.out):
