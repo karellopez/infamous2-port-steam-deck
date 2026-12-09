@@ -794,6 +794,12 @@ echo "  deps ready"
 # ------------------------------------------------------------------------------------------------
 export PORT_JOBS="$jobs" PORT_LIFT_JOBS="$jobs"
 echo "  build jobs: $jobs_why"
+# A Steam Deck (board vendor Valve): the engine for its CPU (Zen 2), as every Deck build of this branch and its PGO
+# profiles were compiled. -ffp-contract=off stays with it: with FMA there, contraction would change float results, and the
+# exactness checks assume it off. The lifted code keeps x86-64-v3. PORT_C_EXTRA set (even empty) = yours instead.
+if [ -z "${PORT_C_EXTRA+x}" ] && [ "$(cat /sys/devices/virtual/dmi/id/board_vendor 2>/dev/null)" = Valve ]; then
+    export PORT_C_EXTRA="-march=znver2 -ffp-contract=off"; echo "  engine flags: the Steam Deck's CPU ($PORT_C_EXTRA)"
+fi
 exe="$root/work/port/build/Infamous2Recomp"
 # The engine is configured and compiled anew when the compiler set changed (step 2; the game module's objects stay:
 # it links nothing but itself)
