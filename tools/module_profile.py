@@ -15,9 +15,10 @@ commit. A function whose code changed since the training (a later commit, anothe
 without its counts, as before.
 
 export   llvm-profdata's TEXT form of the profile, checked line by line: function names, the compiler's control-flow
-         hashes and execution counts, nothing else (no game bytes, no code: lines are names of at most 200 printable
+         hashes and execution counts, nothing else (no game bytes, no code: lines are names of at most 1,024 printable
          characters, numbers, or "name:count" pairs of the indirect-call value profile). Text, so anyone can read what
-         is in it; about 12 MB, about 1 MB zipped.
+         is in it; about 12 MB, about 1 MB zipped. (1,024, not 200: a profile trained on Linux has Itanium C++ names,
+         and the engine's std:: template functions run to ~320 characters; 200 refused the whole profile.)
 prepare  Setup's side: the text back into the indexed .profdata clang reads (llvm-profdata merge, about a second).
          --abi itanium (Linux, tools/setup.sh): ONE profile serves both systems. It is trained on Windows, where the
          lifted PPU functions carry MSVC names (?func_00010200@@YAXPEAUppu_context@@@Z); Linux names the same function
@@ -44,8 +45,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEADER = ("# inFAMOUS 2 port: the game module's PGO counts (llvm-profdata text format), trained once at release on the\n"
           "# port's PC (tools/pgo_release.ps1). Function names, control-flow hashes and execution counts only.\n")
-NAME = re.compile(r"^[\x21-\x7e]{1,200}$")
-VALUE = re.compile(r"^(\*\* External Symbol \*\*|[\x21-\x7e]{1,200}):\d+$")
+NAME = re.compile(r"^[\x21-\x7e]{1,1024}$")
+VALUE = re.compile(r"^(\*\* External Symbol \*\*|[\x21-\x7e]{1,1024}):\d+$")
 
 
 def llvm_profdata(arg=None):
