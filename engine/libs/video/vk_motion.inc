@@ -12,6 +12,8 @@
  * camera moves and green shows its edges. =2: the vectors themselves (0.5 = none,
  * 1/8 per pixel). =3: the depth the pass reads, as bands (red = log2 of 1 / (1 - d),
  * green = d): one flat colour means a cleared depth and camera-turn-only vectors.
+ * (fx1) PS3RECOMP_FSR_DEPTH_FIX (default 1) runs kMvFSFlip instead of kMvFS: the vertex stage's y flip
+ * taken into account (below).
  *
  * Push constants (MvPC, 128 bytes):
  *   R      the reprojection, row-major as C writes it (GLSL reads it as R^T, so
@@ -41,6 +43,32 @@ static const char kMvFS[] =
     "    if (p.w <= 1e-6) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
     "    vec2 prev = (p.xy / p.w) * pc.S.xy + pc.O.zw;\n"
     "    o = vec4((prev - un) * 0.5 * pc.sz.xy, 0.0, 1.0);\n"
+    "}\n";
+/* (fx1) PS3RECOMP_FSR_DEPTH_FIX (default 1): the same pass with the vertex stage's y flip taken into account. The
+ * scene's vertex programs are compiled with glslang's setInvertY (rsx_shader_spirv.cpp): a pixel's Vulkan NDC y is
+ * MINUS the host clip-space y the epilogue (S, O) and the jitter (J) are in. kMvFS above reads pixel y as host y, i.e.
+ * the scene mirrored top-to-bottom in the camera's own frame, and takes the jitter off y the wrong way: the vertical
+ * part of the vectors is wrong whenever the move is not mirror-symmetric in the view (a pitch, an up / down move, a
+ * level walk with the camera tilted down 1.4 degrees as on the street): measured with PS3RECOMP_FSR_PROBE +
+ * work/bench/fx1/probe.py on the street walk, 0.7 px median / 2.5 px p90 in y, and the previous frame moved by the
+ * vectors misses the current one by 6.9 / 6.3 (luma) against 5.4 / 4.4 with this pass (NOTES.md "FSR depth / camera
+ * inputs (agent fx1)"). Here: host y = -pixel y, the jitter taken off in host space, the result turned back into
+ * pixels (y down). =0: kMvFS as before. */
+static const char kMvFSFlip[] =
+    "#version 450\n" VK_MV_PC
+    "layout(set = 0, binding = 0) uniform sampler2D depthTex;\n"
+    "layout(location = 0) out vec4 o;\n"
+    "void main() {\n"
+    "    vec2 px = gl_FragCoord.xy;\n"
+    "    float d = texelFetch(depthTex, ivec2(px), 0).r;\n"
+    "    if (pc.J.w > 0.5) { float v = 1.0 / max(1.0 - d, 1e-6); o = vec4(fract(log2(v)) * 8.0 - 4.0, clamp(d * 8.0 - 4.0, -4.0, 4.0), 0.0, 1.0); return; }\n"
+    "    vec2 nd = px * pc.sz.zw * 2.0 - 1.0;\n"
+    "    vec2 un = vec2(nd.x, -nd.y) - pc.J.xy;\n"
+    "    vec3 g = vec3((un - pc.O.xy) / pc.S.xy, (d - pc.S.w) / pc.S.z);\n"
+    "    vec4 p = pc.R * vec4(g, 1.0);\n"
+    "    if (p.w <= 1e-6) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+    "    vec2 prev = (p.xy / p.w) * pc.S.xy + pc.O.zw;\n"
+    "    o = vec4((prev - un) * vec2(0.5, -0.5) * pc.sz.xy, 0.0, 1.0);\n"
     "}\n";
 static const char kMvDbgFS[] =
     "#version 450\n" VK_MV_PC
@@ -132,9 +160,12 @@ static int mv_init(void)
                                         .descriptorPool = M.pool, .descriptorSetCount = 2, .pSetLayouts = l2 };
     if (qvkAllocateDescriptorSets(P.dev, &dai, s2) != VK_SUCCESS) return 0;
     M.ds_mv = s2[0]; M.ds_dbg = s2[1];
-    if (!(M.mv = mv_pipeline(kMvFS, M.rp_rg16f, "motion vectors"))) return 0;
+    const char* fx = getenv("PS3RECOMP_FSR_DEPTH_FIX");   /* (fx1) default 1: the y flip taken into account */
+    const int flip = !(fx && *fx == '0');
+    if (!(M.mv = mv_pipeline(flip ? kMvFSFlip : kMvFS, M.rp_rg16f, "motion vectors"))) return 0;
     M.ok = 1;
-    PFX_LOG("[up] camera motion vectors ready (RG16F at the internal size)\n");
+    PFX_LOG("[up] camera motion vectors ready (RG16F at the internal size%s)\n",
+            flip ? "; the vertex stage's y flip taken into account (PS3RECOMP_FSR_DEPTH_FIX)" : "; as before (PS3RECOMP_FSR_DEPTH_FIX=0)");
     return 1;
 }
 
@@ -175,8 +206,12 @@ int vk_postfx_motion(VkCommandBuffer cmd, VkImageView depth, VkImage color, VkIm
         qvkDeviceWaitIdle(P.dev);
         pfx_image_destroy(&M.img); pfx_image_destroy(&M.prev); pfx_image_destroy(&M.out);
         M.prev_ok = 0;
+        /* (fx1) PS3RECOMP_FSR_PROBE (a check) copies the vectors out: only then may they be a transfer source */
+        static int probe = -1;
+        if (probe < 0) { const char* e = getenv("PS3RECOMP_FSR_PROBE"); probe = e && *e; }
         if (pfx_image_make(&M.img, VK_FORMAT_R16G16_SFLOAT, w, h,
-                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, M.rp_rg16f)) return -1;
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                           (probe ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u), M.rp_rg16f)) return -1;
         pfx_to_general(cmd, M.img.img);
     }
     float buf[32];

@@ -10,7 +10,9 @@
  * Inputs are FSR 2's and DLSS's (vk_upscale.inc): the composite's colour at the internal size (RGBA8, the
  * game's gamma-encoded LDR colour: FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE), the scene depth (D32S8 or D32,
  * not inverted, finite), camera motion vectors in render pixels without jitter (motionVectorScale 1, 1), the
- * reactive mask (characters + particles), the jitter in render pixels, the camera's near/far/vertical fov.
+ * reactive mask (characters + particles), and (fx1) the camera / depth inputs FSR 2.2 gets too (vk_fsr_cam.h, made once a
+ * frame by vk_upscale.inc's vk_fsr_cam_make): the jitter in render pixels, near / far, the vertical fov, metres a unit
+ * (0.01: the game's unit is a centimetre), the frame time, the reset.
  * All images stay in GENERAL (AMD's UNORDERED_ACCESS state); the output is a storage image at the window's
  * size. Guide: Kits/FidelityFX/docs/getting-started/ffx-api.md, techniques/super-resolution-upscaler.md.
  *
@@ -238,9 +240,10 @@ static void ffx_release(void)
 
 extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color, const vk_dlss_image* depth,
                                  const vk_dlss_image* mv, const vk_dlss_image* react, const vk_dlss_image* out,
-                                 float jx, float jy, int reset, float frame_ms, float cam_near, float cam_far, float fov_y)
+                                 const vk_fsr_cam* cam)
 {
-    if (!F.ok || F.failed || !color || !depth || !mv || !out) return 0;
+    if (!F.ok || F.failed || !color || !depth || !mv || !out || !cam) return 0;
+    int reset = cam->reset;   /* (fx1) the inputs FSR 2.2 gets too (vk_fsr_cam_make) */
     if (depth->format != VK_FORMAT_D32_SFLOAT && depth->format != VK_FORMAT_D32_SFLOAT_S8_UINT) {
         FFX_LOG("scene depth format %d is not a 32-bit float one: FSR 3.1 off, FSR 2.2 instead\n", (int)depth->format);
         F.failed = 1; return 0;
@@ -293,20 +296,20 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
     d.motionVectors = ffx_res(mv, FFX_API_RESOURCE_USAGE_READ_ONLY);
     if (react) d.reactive = ffx_res(react, FFX_API_RESOURCE_USAGE_READ_ONLY);
     d.output = ffx_res(out, FFX_API_RESOURCE_USAGE_UAV);
-    d.jitterOffset.x = jx; d.jitterOffset.y = jy;
+    d.jitterOffset.x = cam->jitter[0]; d.jitterOffset.y = cam->jitter[1];
     d.motionVectorScale.x = 1.0f; d.motionVectorScale.y = 1.0f;   /* render pixels */
     d.renderSize.width = color->w; d.renderSize.height = color->h;
     d.upscaleSize.width = out->w; d.upscaleSize.height = out->h;
     d.enableSharpening = true;
     d.sharpness = 0.6f;
     { const char* e = getenv("PS3RECOMP_FFX_SHARPNESS"); if (e && *e) { d.sharpness = (float)atof(e); d.enableSharpening = d.sharpness > 0.0f; } }
-    d.frameTimeDelta = frame_ms > 0.0f ? frame_ms : 16.7f;
-    d.preExposure = 1.0f;
+    d.frameTimeDelta = cam->frame_ms > 0.0f ? cam->frame_ms : 16.7f;   /* ms; (fx1) the wall clock with the fix */
+    d.preExposure = cam->pre_exposure;
     d.reset = reset ? true : false;
-    d.cameraNear = cam_near > 0.0f ? cam_near : 0.1f;
-    d.cameraFar = cam_far > d.cameraNear ? cam_far : 10000.0f;
-    d.cameraFovAngleVertical = fov_y > 0.0f ? fov_y : 1.0f;
-    d.viewSpaceToMetersFactor = 1.0f;
+    d.cameraNear = cam->near_z > 0.0f ? cam->near_z : 0.1f;
+    d.cameraFar = cam->far_z > d.cameraNear ? cam->far_z : 10000.0f;
+    d.cameraFovAngleVertical = cam->fov_y > 0.0f ? cam->fov_y : 1.0f;
+    d.viewSpaceToMetersFactor = cam->meters;   /* (fx1) 0.01: the game's unit is a centimetre (1 before the fix) */
     d.flags = linear ? 0u : (uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
     { static int dv = -1;   /* (fsr1) test switch: AMD's debug view (its inputs and internal buffers in panes) */
       if (dv < 0) { const char* e = getenv("PS3RECOMP_FFX_DEBUG_VIEW"); dv = e && *e == '1'; }
@@ -333,8 +336,7 @@ extern "C" int vk_ffxup_init(VkPhysicalDevice p, VkDevice d, PFN_vkGetDeviceProc
 extern "C" int vk_ffxup_ready(void) { return 0; }
 extern "C" const char* vk_ffxup_version(void) { return NULL; }
 extern "C" int vk_ffxup_evaluate(VkCommandBuffer c, const vk_dlss_image* a, const vk_dlss_image* z, const vk_dlss_image* m,
-                                 const vk_dlss_image* k, const vk_dlss_image* o, float x, float y, int r, float f,
-                                 float n, float fa, float fv)
-{ (void)c; (void)a; (void)z; (void)m; (void)k; (void)o; (void)x; (void)y; (void)r; (void)f; (void)n; (void)fa; (void)fv; return 0; }
+                                 const vk_dlss_image* k, const vk_dlss_image* o, const vk_fsr_cam* cam)
+{ (void)c; (void)a; (void)z; (void)m; (void)k; (void)o; (void)cam; return 0; }
 extern "C" void vk_ffxup_shutdown(void) {}
 #endif

@@ -263,6 +263,176 @@ static void vk_up_motion(vk_eng_obj* s)
     vk_barrier_all();
 }
 
+/* (fx1) The temporal FSRs' camera / depth inputs (vk_fsr_cam.h), made here once a frame for FSR 2.2 and FSR 3.1.
+ * PS3RECOMP_FSR_DEPTH_FIX (default 1; 0 = every input as before this round). Measured with PS3RECOMP_FSR_PROBE
+ * (work/bench/fx1: probe.py, height.py, jitshift.py; NOTES.md "FSR depth / camera inputs (agent fx1)"):
+ *   - viewSpaceToMetersFactor 0.01: the game's view-space unit is a CENTIMETRE (passers-by 173 / 176 units tall from the
+ *     depth, the camera 164-175 units over the ground below it, the near plane 10 units, Cole's run 29 units a 33 ms
+ *     step); it was 1 (a metre). FSR 3.1's depth rules are in metres (the history clamp's distance factor below 15 m,
+ *     the disocclusion vectors' threshold below 100 m, the luma instability); FSR 2.2.1 only takes the factor into a
+ *     ratio (ComputeDepthDivergence), so its picture does not change. PS3RECOMP_FSR_METERS=<m a unit> (a test switch).
+ *   - the motion vectors (vk_motion.inc kMvFSFlip, the same vectors for every temporal upscaler): the vertex stage flips
+ *     y, the old pass read pixel y as clip y -- the vertical part of the vectors was wrong (0.7 px median, 2.5 px p90 on
+ *     the street walk; 20-30 % less warp error with the fix).
+ *   - the frame time: the wall clock (CLOCK_MONOTONIC) instead of the process's CPU time (clock(), ~3-4x a frame with
+ *     the game's threads). Only FSR's auto exposure reads it; with exposure 1 nothing in the picture changes.
+ * Checked and left as they were: the jitter (+x, -y: its sign follows the y flip; the picture's own shift between two
+ * still frames confirms it), near / far (10 / 1e6 units) and the depth's mapping (GL z x 0.5 + 0.5: D3D-style, not
+ * inverted, finite), the vertical fov (tan x / tan y = the render's aspect), the vectors' scale (render pixels), the
+ * cut reset (20 degrees or 500 units = 5 m in a frame), pre-exposure 1. */
+#define VK_FSR_GAME_METERS 0.01f
+static int vk_fsr_fix(void)
+{
+    static int f = -1;
+    if (f < 0) { const char* e = getenv("PS3RECOMP_FSR_DEPTH_FIX"); f = !(e && *e == '0'); }
+    return f;
+}
+static double vk_fsr_wall_ms(void)
+{
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
+}
+static void vk_fsr_cam_make(vk_fsr_cam* c, u32 rw, u32 rh)
+{
+    /* FSR's jitter is the content's shift in render pixels, +y down the picture. Ours is a clip-space offset that
+     * the vertex stage's y flip (rsx_shader_spirv.cpp setInvertY) turns upside down: (+x, -y). Measured 2026-11-25
+     * (PS3RECOMP_UP_FSR2_JSIGN runs: only (+x, -y) accumulates into smooth edges) and re-checked by fx1 (NOTES.md).
+     * PS3RECOMP_UP_FSR2_JSIGN=<sx>,<sy> overrides (test switch). */
+    static float jsx = 0.0f, jsy = -1.0f, meters = 0.0f;
+    static u32 said;
+    if (jsx == 0.0f) { jsx = 1.0f; const char* js = getenv("PS3RECOMP_UP_FSR2_JSIGN");
+                       if (js && *js) { char* e2; jsx = strtof(js, &e2); if (*e2 == ',') jsy = strtof(e2 + 1, NULL);
+                                        VK_LOG("[up] FSR 2 jitter signs %g, %g (PS3RECOMP_UP_FSR2_JSIGN)\n", jsx, jsy); } }
+    if (meters == 0.0f) { meters = VK_FSR_GAME_METERS;
+                          const char* e = getenv("PS3RECOMP_FSR_METERS");
+                          if (e && *e) { const float v = strtof(e, NULL); if (v > 0.0f) meters = v; } }
+    memset(c, 0, sizeof *c);
+    c->fix = vk_fsr_fix();
+    c->jitter[0] = jsx * s_cam.cur[24] * (float)rw * 0.5f;
+    c->jitter[1] = jsy * s_cam.cur[25] * (float)rh * 0.5f;
+    c->near_z = s_cam.cur[27]; c->far_z = s_cam.cur[28];
+    c->tan_half[0] = s_cam.cur[29]; c->tan_half[1] = s_cam.cur[30];
+    c->fov_y = 2.0f * atanf(s_cam.cur[30]);
+    c->meters = c->fix ? meters : 1.0f;
+    c->pre_exposure = 1.0f;
+    c->reset = s_cam.cur[26] > 0.5f || s_up_reset;
+    if (c->fix) {
+        static double last;
+        const double now = vk_fsr_wall_ms();
+        c->frame_ms = last > 0.0 ? (float)(now - last) : 1000.0f / 60.0f;
+        last = now;
+        c->frame_s = c->frame_ms <= 0.0f ? 0.0f : c->frame_ms >= 1000.0f ? 1.0f : c->frame_ms / 1000.0f;
+    } else {   /* before: FSR 3.1's frame time from clock() (FSR 2.2 kept its own, vk_fsr2.inc) */
+        static double fx_last;
+        const double now = (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+        c->frame_ms = fx_last > 0.0 ? (float)(now - fx_last) : 16.7f;
+        fx_last = now;
+    }
+    if (said++ == 0u)
+        VK_LOG("[up] FSR inputs (PS3RECOMP_FSR_DEPTH_FIX=%d): near %g far %g view units, %g m a unit, fov %.2f x %.2f deg "
+               "(tan %.5f / %.5f = %.4f, render %ux%u = %.4f), depth z = GL z x %g + %g, jitter (%+.3f, %+.3f) px\n",
+               c->fix, c->near_z, c->far_z, c->meters,
+               2.0 * atan(c->tan_half[0]) * 57.29578, (double)c->fov_y * 57.29578, c->tan_half[0], c->tan_half[1],
+               c->tan_half[1] > 0.0f ? c->tan_half[0] / c->tan_half[1] : 0.0f, rw, rh, rh ? (double)rw / (double)rh : 0.0,
+               s_cam.cur[18], s_cam.cur[19], c->jitter[0], c->jitter[1]);
+}
+
+/* (fx1) PS3RECOMP_FSR_PROBE=<dir>[,<first>[,<n>]] (a check, not a feature; off by default): the temporal FSR's
+ * inputs of <n> consecutive temporal frames (default 2, at most 4) from the <first>-th (default 300) into <dir>:
+ * probe<k>-color.ppm (the colour FSR reads, RGB8), probe<k>-depth.f32 (the scene depth, float32 little-endian, row
+ * by row), probe<k>-mv.rg16 (the vectors, 2 x float16 a pixel, render pixels) and probe.txt (each frame: its size,
+ * the camera record s_cam.cur / prev (32 floats each), the vk_fsr_cam FSR got). Copied in the frame's own command
+ * buffer into host buffers; written 8 temporal frames after the last one (at most three frames are in flight, so
+ * the copies are long done). Read by work/bench/fx1/probe.py (the game's units, the vectors' direction). */
+static struct {
+    int on; char dir[400]; u32 first, n, frame, written;
+    vk_buffer b[4][3]; u32 w[4], h[4]; int got[4]; float cur[4][32], prev[4][32]; vk_fsr_cam fc[4]; VkFormat zf;
+} s_fprobe = { .on = -1 };
+static void vk_fsr_probe_write(void)
+{
+    char p[480];
+    snprintf(p, sizeof p, "%s/probe.txt", s_fprobe.dir);
+    FILE* t = fopen(p, "w");
+    for (u32 k = 0; k < s_fprobe.n; k++) {
+        if (!s_fprobe.got[k]) continue;
+        const u32 w = s_fprobe.w[k], h = s_fprobe.h[k];
+        for (int i = 0; i < 3; i++) {
+            vk_buffer* b = &s_fprobe.b[k][i];
+            if (!b->coherent) { VkMappedMemoryRange r = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = b->mem,
+                                                          .offset = 0, .size = VK_WHOLE_SIZE };
+                                pvkInvalidateMappedMemoryRanges(s_vk.device, 1, &r); }
+        }
+        snprintf(p, sizeof p, "%s/probe%u-color.ppm", s_fprobe.dir, k);
+        FILE* f = fopen(p, "wb");
+        if (f) { fprintf(f, "P6\n%u %u\n255\n", w, h);
+                 const u8* s = (const u8*)s_fprobe.b[k][0].ptr;
+                 for (u32 i = 0; i < w * h; i++) fwrite(s + 4u * i, 1, 3, f);
+                 fclose(f); }
+        snprintf(p, sizeof p, "%s/probe%u-depth.f32", s_fprobe.dir, k);
+        if ((f = fopen(p, "wb"))) { fwrite(s_fprobe.b[k][1].ptr, 4, (size_t)w * h, f); fclose(f); }
+        snprintf(p, sizeof p, "%s/probe%u-mv.rg16", s_fprobe.dir, k);
+        if ((f = fopen(p, "wb"))) { fwrite(s_fprobe.b[k][2].ptr, 4, (size_t)w * h, f); fclose(f); }
+        if (t) {
+            const vk_fsr_cam* c = &s_fprobe.fc[k];
+            fprintf(t, "frame %u temporal %u size %u %u depth_format %d\n", k, s_fprobe.first + k, w, h, (int)s_fprobe.zf);
+            fprintf(t, "cur"); for (int i = 0; i < 32; i++) fprintf(t, " %.9g", s_fprobe.cur[k][i]); fprintf(t, "\n");
+            fprintf(t, "prev"); for (int i = 0; i < 32; i++) fprintf(t, " %.9g", s_fprobe.prev[k][i]); fprintf(t, "\n");
+            fprintf(t, "fsr jitter %.9g %.9g near %.9g far %.9g tan %.9g %.9g fov_y %.9g meters %.9g frame_ms %.6g reset %d fix %d\n",
+                    c->jitter[0], c->jitter[1], c->near_z, c->far_z, c->tan_half[0], c->tan_half[1], c->fov_y, c->meters,
+                    c->frame_ms, c->reset, c->fix);
+        }
+    }
+    if (t) fclose(t);
+    VK_LOG("[up] FSR probe: %u frames written to %s\n", s_fprobe.n, s_fprobe.dir);
+}
+static void vk_fsr_probe(vk_eng_obj* s, vk_eng_obj* z, VkImage mvi, const vk_fsr_cam* cam)
+{
+    if (s_fprobe.on == 0) return;
+    if (s_fprobe.on < 0) {
+        const char* e = getenv("PS3RECOMP_FSR_PROBE");
+        s_fprobe.on = 0;
+        if (!e || !*e) return;
+        char tmp[400]; snprintf(tmp, sizeof tmp, "%s", e);
+        char* c1 = strchr(tmp, ',');
+        s_fprobe.first = 300u; s_fprobe.n = 2u;
+        if (c1) { *c1 = 0; s_fprobe.first = (u32)strtoul(c1 + 1, NULL, 10);
+                  char* c2 = strchr(c1 + 1, ','); if (c2) s_fprobe.n = (u32)strtoul(c2 + 1, NULL, 10); }
+        if (s_fprobe.n < 1u) s_fprobe.n = 1u;
+        if (s_fprobe.n > 4u) s_fprobe.n = 4u;
+        snprintf(s_fprobe.dir, sizeof s_fprobe.dir, "%s", tmp);
+        s_fprobe.on = 1;
+        VK_LOG("[up] FSR probe (PS3RECOMP_FSR_PROBE): %u temporal frames from the %u-th -> %s\n", s_fprobe.n, s_fprobe.first, s_fprobe.dir);
+    }
+    const u32 fr = s_fprobe.frame++;
+    if (fr == s_fprobe.first + s_fprobe.n + 8u && !s_fprobe.written) { s_fprobe.written = 1; vk_fsr_probe_write(); return; }
+    if (fr < s_fprobe.first || fr >= s_fprobe.first + s_fprobe.n) return;
+    const u32 k = fr - s_fprobe.first;
+    if (!z || !mvi || z->w != s->w || z->h != s->h || !s_up.lo.img) return;
+    const u32 w = s->w, h = s->h;
+    for (int i = 0; i < 3; i++)
+        if (!s_fprobe.b[k][i].buf && vk_seq_host_cached(&s_fprobe.b[k][i], (VkDeviceSize)w * h * 4u)) {
+            VK_LOG("[up] FSR probe: no host buffer: off\n"); s_fprobe.on = 0; return; }
+    s_fprobe.w[k] = w; s_fprobe.h[k] = h; s_fprobe.zf = s_vk.depth_format;
+    memcpy(s_fprobe.cur[k], s_cam.cur, sizeof s_cam.cur); memcpy(s_fprobe.prev[k], s_cam.prev, sizeof s_cam.prev);
+    s_fprobe.fc[k] = *cam;
+    VkBufferImageCopy r;
+    memset(&r, 0, sizeof r);
+    r.imageExtent.width = w; r.imageExtent.height = h; r.imageExtent.depth = 1;
+    vk_barrier_all();
+    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    pvkCmdCopyImageToBuffer(s_vk.cmd, s_up.lo.img, VK_IMAGE_LAYOUT_GENERAL, s_fprobe.b[k][0].buf, 1, &r);
+    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1 };
+    pvkCmdCopyImageToBuffer(s_vk.cmd, z->im.img, VK_IMAGE_LAYOUT_GENERAL, s_fprobe.b[k][1].buf, 1, &r);
+    r.imageSubresource = (VkImageSubresourceLayers){ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    pvkCmdCopyImageToBuffer(s_vk.cmd, mvi, VK_IMAGE_LAYOUT_GENERAL, s_fprobe.b[k][2].buf, 1, &r);
+    { VkMemoryBarrier hb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                             .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+      pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, NULL, 0, NULL); }
+    vk_barrier_all();
+    vk_bb_forget();
+    s_fprobe.got[k] = 1;
+}
+
 static void vk_up_finish(void)
 {
     const u32 src = s_up.pending;
@@ -352,18 +522,13 @@ static void vk_up_finish(void)
     if (!chain && vk_postfx_upscaler() == 1 && s_cam.view && s_cam.n_prev) {   /* [live] the choice now */
         vk_gprof_stamp(GP_BGAP, s->w, s->h);   /* (fsr1) PS3RECOMP_VK_GPU_PROF: the temporal FSR on its own, closed below */
         vk_eng_obj* z = s_up.cdepth ? vk_eng_get(s_up.cdepth, VK_ENG_DEPTH) : NULL;
-        /* FSR 2's jitter is in pixels with y the other way from our clip-space jitter (+y down in Vulkan clip
-         * space): measured 2026-11-25, PS3RECOMP_UP_FSR2_JSIGN runs js-*: only (+x, -y) accumulates into smooth
-         * edges, the other three stay jagged/blocky. PS3RECOMP_UP_FSR2_JSIGN=<sx>,<sy> overrides (test switch). */
-        static float jsx = 0.0f, jsy = -1.0f;
-        if (jsx == 0.0f) { jsx = 1.0f; const char* js = getenv("PS3RECOMP_UP_FSR2_JSIGN");
-                           if (js && *js) { char* e2; jsx = strtof(js, &e2); if (*e2 == ',') jsy = strtof(e2 + 1, NULL);
-                                            VK_LOG("[up] FSR 2 jitter signs %g, %g (PS3RECOMP_UP_FSR2_JSIGN)\n", jsx, jsy); } }
-        const float cam[6] = { s_cam.cur[27], s_cam.cur[28], s_cam.cur[29], s_cam.cur[30],
-                               jsx * s_cam.cur[24] * (float)s->w * 0.5f, jsy * s_cam.cur[25] * (float)s->h * 0.5f };
+        /* (fx1) the camera / depth inputs of this frame, ONE set for both temporal FSRs (vk_fsr_cam_make) */
+        vk_fsr_cam cam;
+        vk_fsr_cam_make(&cam, s->w, s->h);
         /* [up] AMD FSR 3.1 / 4 through AMD's FSR API (vk_ffxup.cpp) first: the same inputs and jitter convention
          * as FSR 2 (it is FSR 2's successor), into a window-size storage image; FSR 2.2.1 below when it cannot run */
         const VkImage mvi = vk_postfx_motion_image();
+        vk_fsr_probe(s, z, mvi, &cam);   /* (fx1) PS3RECOMP_FSR_PROBE: a check, off by default */
         if (vk_ffxup_ready() && z && z->zv.view && z->w == s->w && z->h == s->h && mvi) {
             static vk_image fx_out;
             if (fx_out.img && (fx_out.w != d->w || fx_out.h != d->h)) vk_destroy_image(&fx_out);
@@ -384,22 +549,16 @@ static void vk_up_finish(void)
                                            VK_IMAGE_ASPECT_COLOR_BIT, s->w, s->h };
                 const vk_dlss_image oi = { fx_out.img, fx_out.view, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
                                            VK_IMAGE_ASPECT_COLOR_BIT, d->w, d->h };
-                static double fx_last;
-                const double now = (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
-                const float ms = fx_last > 0.0 ? (float)(now - fx_last) : 16.7f;
-                fx_last = now;
                 vk_barrier_all();
-                chain = vk_ffxup_evaluate(s_vk.cmd, &ci, &zi, &mi, rimg ? &ri : NULL, &oi, cam[4], cam[5],
-                                          s_cam.cur[26] > 0.5f || s_up_reset, ms,
-                                          s_cam.cur[27], s_cam.cur[28], 2.0f * atanf(s_cam.cur[30]));
+                chain = vk_ffxup_evaluate(s_vk.cmd, &ci, &zi, &mi, rimg ? &ri : NULL, &oi, &cam);
                 vk_bb_forget();
                 vk_barrier_all();
                 if (chain) { out = fx_out.img; ow = d->w; oh = d->h; path = 2; }
             }
         }
         if (!chain && z && z->zv.view && z->w == s->w && z->h == s->h)
-            chain = vk_postfx_fsr2(s_vk.cmd, s_up.lo.view, z->zv.view, s_cam.view, rview, s->w, s->h, d->w, d->h, cam,
-                                   s_cam.cur[26] > 0.5f || s_up_reset, &out, &ow, &oh) && out && ow == d->w && oh == d->h;
+            chain = vk_postfx_fsr2(s_vk.cmd, s_up.lo.view, z->zv.view, s_cam.view, rview, s->w, s->h, d->w, d->h, &cam,
+                                   &out, &ow, &oh) && out && ow == d->w && oh == d->h;
         if (chain && !path) path = 3;
         if (chain) s_up_reset = 0;
         if (chain && s_cam.cur[26] > 0.5f && s_cam.n_fsr2++ < 20u) VK_LOG("[up] FSR 2: history reset (camera cut)\n");

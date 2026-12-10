@@ -18,8 +18,10 @@
  * transparency mask yet (AMD's 1x1 zero defaults); sharpening through RCAS.
  *
  * Inputs: the composite's input colour at the internal size (vk_upscale.inc's
- * fixed copy), the scene depth bound at the composite, the vectors, the camera
- * (near, far, tan half-angles), the frame's jitter in pixels, reset on a cut.
+ * fixed copy), the scene depth bound at the composite, the vectors, and (fx1) the
+ * camera / depth inputs both temporal FSRs share (vk_fsr_cam.h, made once a frame by
+ * vk_upscale.inc's vk_fsr_cam_make): near, far, tan half-angles, the jitter in pixels,
+ * viewSpaceToMetersFactor, the frame time, reset on a cut.
  * Output: an RGBA8 image of the window's 16:9 size, which the caller copies into
  * the HUD twin. */
 #include "../../third_party/ffx_fsr2/ffx_fsr2_glsl.h"
@@ -684,10 +686,11 @@ int vk_postfx_reactive(VkCommandBuffer cmd, VkImageView stencil, VkImageView par
 }
 
 int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, VkImageView mv, VkImageView react,
-                   uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const float cam[6], int reset,
+                   uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const vk_fsr_cam* cam,
                    VkImage* out, uint32_t* ow, uint32_t* oh)
 {
-    if (!fsr2_init() || !color || !depth || !mv) return 0;
+    if (!fsr2_init() || !color || !depth || !mv || !cam) return 0;
+    int reset = cam->reset;
     if (F2.rw != rw || F2.rh != rh || F2.dw != dw || F2.dh != dh) {
         qvkDeviceWaitIdle(P.dev);
         fsr2_free_images();
@@ -723,7 +726,7 @@ int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, Vk
     }
     /* the constants (fsr2Dispatch) */
     fsr2_consts* c = &F2.c;
-    const float n = cam[0], f = cam[1], tx = cam[2], ty = cam[3];
+    const float n = cam->near_z, f = cam->far_z, tx = cam->tan_half[0], ty = cam->tan_half[1];   /* (fx1) vk_fsr_cam */
     c->renderSize[0] = c->maxRenderSize[0] = c->inputColorResourceDimensions[0] = (int32_t)rw;
     c->renderSize[1] = c->maxRenderSize[1] = c->inputColorResourceDimensions[1] = (int32_t)rh;
     c->displaySize[0] = (int32_t)dw; c->displaySize[1] = (int32_t)dh;
@@ -733,22 +736,23 @@ int vk_postfx_fsr2(VkCommandBuffer cmd, VkImageView color, VkImageView depth, Vk
     const float fq = f / (n - f);
     c->deviceToViewDepth[0] = -fq; c->deviceToViewDepth[1] = fq * n;
     c->deviceToViewDepth[2] = tx;  c->deviceToViewDepth[3] = ty;
-    c->jitterOffset[0] = cam[4]; c->jitterOffset[1] = cam[5];
+    c->jitterOffset[0] = cam->jitter[0]; c->jitterOffset[1] = cam->jitter[1];
     c->motionVectorScale[0] = 1.0f / (float)rw; c->motionVectorScale[1] = 1.0f / (float)rh;
     c->downscaleFactor[0] = (float)rw / (float)dw; c->downscaleFactor[1] = (float)rh / (float)dh;
     c->motionVectorJitterCancellation[0] = c->motionVectorJitterCancellation[1] = 0.0f;
     c->previousFramePreExposure = c->preExposure ? c->preExposure : 1.0f;
-    c->preExposure = 1.0f;
+    c->preExposure = cam->pre_exposure;
     c->tanHalfFOV = ty;   /* tan(vertical fov / 2), as ffxFsr2ContextDispatch sets it */
     { const int32_t ph = (int32_t)(8.0f * ((float)dw / (float)rw) * ((float)dw / (float)rw));
       if (reset || c->jitterPhaseCount == 0.0f) c->jitterPhaseCount = (float)ph;
       else if ((float)ph > c->jitterPhaseCount) c->jitterPhaseCount += 1.0f;
       else if ((float)ph < c->jitterPhaseCount) c->jitterPhaseCount -= 1.0f; }
-    { const double now = pfx_now_s();
+    if (cam->fix) c->deltaTime = cam->frame_s;   /* (fx1) the wall clock (only the auto exposure reads it) */
+    else { const double now = pfx_now_s();      /* before: the process's CPU time */
       c->deltaTime = F2.t_last > 0.0 ? (float)fmin(1.0, fmax(0.0, now - F2.t_last)) : 1.0f / 60.0f;
       F2.t_last = now; }
     c->dynamicResChangeFactor = 0.0f;
-    c->viewSpaceToMetersFactor = 1.0f;
+    c->viewSpaceToMetersFactor = cam->meters;   /* (fx1) 0.01 (cm) with the fix, 1 before; FSR 2.2.1 uses it in a ratio only */
     /* SPD (SpdSetup over the render rect) */
     const uint32_t gx = (rw - 1u) / 64u + 1u, gy = (rh - 1u) / 64u + 1u;
     uint32_t spd[8] = { 0 };
