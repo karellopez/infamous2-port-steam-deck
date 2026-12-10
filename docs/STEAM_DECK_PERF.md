@@ -3009,6 +3009,8 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3_PC_PREP_AHEAD / PS3RECOMP_VK_TEXPOOL_MB / PS3RECOMP_VK_TEXSUB_SPARE | 1 / 256 / on | same | upstream (#171, merged by ui1) | |
 | PS3_GCM_FLIP_HOLD_MS | 24 (hx1) | 24 | ours | a FIFO flip's present waits for the next frame's words, at most that long; 0 = before (present when the drain reaches the flip) |
 | PS3_SPU_NATIVE_ORDER | 1 (j211) | 1 | ours | an image's own SPU native before an any-image one at the same address (job 211's 0x45F8 vs the audio output loop); 0 = before (registration order) |
+| PS3RECOMP_FSR_DEPTH_FIX | 1 (fx1, branch fsr-v064) | 1 | ours | the temporal FSRs' shared camera / depth inputs: 0.01 m a unit, the vectors' y flip, the wall-clock frame time; 0 = before |
+| PS3RECOMP_FSR_PROBE / PS3RECOMP_FSR_METERS | unset (fx1, checks) | unset | ours | dump FSR's inputs of a few frames / override the metres a unit |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3241,6 +3243,39 @@ post-install checks (agent rv1)"; media and RESULTS.md in work/pr/compare-v064, 
   check in px2: 4.4 M calls); replays = hd16c's pattern; pictures inside the noise; px2 sound on GPU auto 0 ms silence, 0 xruns;
   10 W stand-in within noise (1,414 vs 1,203 ms/min, SE 1,121 / 471; xruns 3 vs 0 over 3 runs). **Not run (stopped for the
   player):** the 1080p 16:10 copy beyond round 1 (raw 50.38 vs 49.30 fps), the 20-minute long run, the start / menu test.
+
+**FSR depth / camera inputs for FSR 2.2 and FSR 3.1 (agent fx1, 2026-12-10 night; branch fsr-v064 = deck-v064 513f193 + fsr-linux
+45ad650 merged (8b5b128, no conflicts) + 2d52bcb; NOTES.md "FSR depth / camera inputs for FSR 2.2 and FSR 3.1 (agent fx1)"; test
+exes work/port/fx1a (the merge) / fx1b (2d52bcb), mg23r profiles as a stand-in)**
+- **The skipped hd17 checks (hd17c = installed):** 1080p 16:10 copy +1.21 % fps vs hd16c (SE 0.34, 3 rounds; 48.77 vs 48.19), p99
+  -10.6 ms; 20-minute long run exit 0, no error, no hitch growth (frames > 100 ms only during the load; after it worst 39-56 ms vs
+  hd16c's 29-32 in heavier views: the real-clock loop drifted, draws 1.7-3.4 k vs 1.5 k), RSS 776 -> 1,000 MB (hd16c 799 -> 907);
+  menu: Sound buffer row 4 -> 8 -> 0 -> 4 live and saved, Quality preset "Steam Deck Quality" -> FSR 2.2 temporal, "Steam Deck"
+  -> off (with the Deck preset on; the bench's PS3RECOMP_DECK_PRESET=0 hides those two choices).
+- **Measured inputs** (new check switch PS3RECOMP_FSR_PROBE: FSR's own colour / depth / vectors / camera of a few frames;
+  work/bench/fx1/probe.py, height.py, jitshift.py): the game's unit is a **centimetre** (walkers 173 / 176 units tall, the camera
+  164-175 units over the ground, near plane 10, far 1e6); depth D3D-style [0, 1] (GL z x 0.5 + 0.5), not inverted, finite; tan x /
+  tan y = the render's 1.6; **the jitter's sign (+x, -y) is right** (the picture's own shift between still frames follows it).
+  **The motion vectors were wrong in y**: the vertex stage flips y (setInvertY) and the vector pass read pixel y as clip y:
+  median 0.72 / p90 2.5 px off on the street walk; the previous frame moved by the vectors misses the current one by 6.9 / 6.3
+  (luma) with the old vectors, 5.4 / 4.4 with the fixed ones (-22..-29 %).
+- **The fix (2d52bcb), PS3RECOMP_FSR_DEPTH_FIX (default 1; 0 = exactly before):** one helper (vk_fsr_cam_make) makes the inputs
+  once a frame for both FSR 2.2 and FSR 3.1; viewSpaceToMetersFactor 0.01 (was 1: matters to FSR 3.1's clamp / disocclusion
+  rules; FSR 2.2.1 only uses it in a ratio); the flip-aware vector pass (the same vectors feed FSR 2.2, FSR 3.1, DLSS); the frame
+  time from the wall clock (was the process's CPU time; only the unused auto exposure reads it).
+- **Pictures** (work/bench/fx1/shots, the same frame-stepped guest frames, each "fix off" arm repeated for the run noise):
+  FSR 3.1's debug view's depth pane goes from flat "25 m or more" to a real 0-25 m ramp; FSR 3.1 changes beyond its run noise
+  (off vs off again 30.6-35.5 dB, off vs on 24.8-28.9), with +28..44 % detail on the grass 3-8 m from the camera in the plaza
+  (the metre rules: the history clamp near the camera) and mixed -13..+36 % on the street ground in fast motion; it stays far
+  softer than FSR 2.2 (its softness is not the inputs: fx2). FSR 2.2: single frames differ no more than two fix-off runs; over
+  61 frames x 2 runs the moving sidewalk loses 1.6 / 3.5 % of its horizontal / vertical neighbour contrast, the facade nothing:
+  not a visible change. Walkers and cars still carry the camera's vector (no per-object motion), so upstream #158's main part
+  (smearing characters / effects) is not fixed; what this round fixes is the camera's own vectors (measurably right now, for
+  every temporal upscaler) and FSR 3.1's smear near the camera. Not posted.
+- **Cost:** GPU pass time FSR 2.2 -0.08 ms (SE 0.11, 2 rounds), FSR 3.1 +0.55 ms (SE 1.22: its windows jump between ~6 and ~10
+  ms); the fix adds no GPU work. fps (3 rounds): Steam Deck Quality (FSR 2.2) +0.36 % (SE 0.59), Steam Deck (no
+  upscaler) -0.82 % (SE 1.23): no cost; with the upscaler off none of this code runs (no "[up] FSR inputs" / vector line in
+  the logs).
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
