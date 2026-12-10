@@ -150,11 +150,14 @@ def spirv_reflect(words):
 
 
 # ---- shaders --------------------------------------------------------------------------------------------------------
+EXTRA_DEFS = []
+
+
 def compile_one(job):
     glslang, src, pass_name, idx, spv = job
     shader = os.path.join(src, "upscalers/fsr3/internal/shaders", f"ffx_fsr3upscaler_{pass_name}_pass.hlsl")
     defs = ["-DFFX_GPU=1", "-DFFX_HLSL=1", "-DFFX_HLSL_SM=60", "-DFFX_HALF=0"]
-    defs += [f"-D{o}={(idx >> b) & 1}" for b, o in enumerate(OPTIONS)]
+    defs += [f"-D{o}={(idx >> b) & 1}" for b, o in enumerate(OPTIONS)] + EXTRA_DEFS
     cmd = [glslang, "-V", "-D", "-e", "CS", "-S", "comp", "--target-env", "vulkan1.1", "--hlsl-iomap", *SHIFTS, *defs,
            "-I" + os.path.join(src, "upscalers/fsr3/include/gpu"), "-I" + os.path.join(src, "api/internal/gpu"),
            shader, "-o", spv]
@@ -250,7 +253,9 @@ def main():
     ap.add_argument("--glslang", default="glslangValidator")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--skip-shaders", action="store_true")
+    ap.add_argument("--shader-define", action="append", default=[], help="an extra -D for every pass (diagnosis)")
     a = ap.parse_args()
+    EXTRA_DEFS.extend("-D" + d for d in a.shader_define)
     out = os.path.abspath(a.out)
     src, spv, gen, obj = (os.path.join(out, d) for d in ("src", "spv", "gen", "obj"))
     for d in (spv, gen, obj):
@@ -277,7 +282,7 @@ def main():
                "upscalers/fsr3/internal/ffx_provider_fsr3upscale.cpp", "upscalers/fsr3/internal/ffx_fsr3upscaler.cpp",
                "upscalers/fsr3/internal/ffx_fsr3upscaler_shaderblobs.cpp"]
     srcs = [os.path.join(src, s) for s in sources] + [os.path.join(HERE, "ffx_linux_glue.cpp")]
-    flags = [*a.cxxflags.split(), "-std=c++20", "-fPIC", "-fvisibility=hidden", "-DFFX_BACKEND_VK=1", "-DFFX_GCC=1",
+    flags = [*a.cxxflags.split(), "-std=c++20", "-fPIC", "-fvisibility=hidden", "-DFFX_BACKEND_VK=1", "-DFFX_UPSCALER=1", "-DFFX_GCC=1",
              "-I" + gen, "-I" + os.path.abspath(a.vk_include), "-I" + os.path.join(src, "api/include"),
              "-I" + os.path.join(src, "api/internal"), "-I" + os.path.join(src, "upscalers/fsr3/include"),
              "-include", os.path.join(HERE, "ffx_linux_compat.h"), "-Wno-nested-anon-types", "-Wno-gnu-anonymous-struct", "-Wno-deprecated-declarations"]

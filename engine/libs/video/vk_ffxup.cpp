@@ -308,6 +308,9 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
     d.cameraFovAngleVertical = fov_y > 0.0f ? fov_y : 1.0f;
     d.viewSpaceToMetersFactor = 1.0f;
     d.flags = linear ? 0u : (uint32_t)FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+    { static int dv = -1;   /* (fsr1) test switch: AMD's debug view (its inputs and internal buffers in panes) */
+      if (dv < 0) { const char* e = getenv("PS3RECOMP_FFX_DEBUG_VIEW"); dv = e && *e == '1'; }
+      if (dv) d.flags |= (uint32_t)FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW; }
     const ffxReturnCode_t r = F.dispatch(&F.ctx, &d.header);
     if (r != FFX_API_RETURN_OK) {
         if (F.n++ < 4u) FFX_LOG("dispatch failed (%u)\n", (unsigned)r);
