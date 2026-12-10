@@ -350,6 +350,7 @@ static void vk_up_finish(void)
         }
     }
     if (!chain && vk_postfx_upscaler() == 1 && s_cam.view && s_cam.n_prev) {   /* [live] the choice now */
+        vk_gprof_stamp(GP_BGAP, s->w, s->h);   /* (fsr1) PS3RECOMP_VK_GPU_PROF: the temporal FSR on its own, closed below */
         vk_eng_obj* z = s_up.cdepth ? vk_eng_get(s_up.cdepth, VK_ENG_DEPTH) : NULL;
         /* FSR 2's jitter is in pixels with y the other way from our clip-space jitter (+y down in Vulkan clip
          * space): measured 2026-11-25, PS3RECOMP_UP_FSR2_JSIGN runs js-*: only (+x, -y) accumulates into smooth
@@ -402,6 +403,8 @@ static void vk_up_finish(void)
         if (chain && !path) path = 3;
         if (chain) s_up_reset = 0;
         if (chain && s_cam.cur[26] > 0.5f && s_cam.n_fsr2++ < 20u) VK_LOG("[up] FSR 2: history reset (camera cut)\n");
+        /* (fsr1) its GPU time as "bpass <10000 + 4 x path>x<output height>": 10008 = AMD FSR 3.1, 10012 = FSR 2.2 */
+        vk_gprof_stamp(GP_BPASS, 10000u + 4u * (u32)(chain ? path : 0), d->h);
     }
     if (chain && out && ow == d->w && oh == d->h) {   /* (#152 / #154) DLSS / FSR 3 / FSR 2's output, sharpened by the
                                                        * Sharpen setting (they had none after them; FSR 1 has RCAS) */

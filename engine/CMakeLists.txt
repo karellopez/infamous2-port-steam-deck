@@ -322,15 +322,21 @@ if(PS3RECOMP_RSX_VULKAN)
     # [up] AMD FSR 3.1 / 4 through AMD's FSR API (libs/video/vk_ffxup.cpp, PS3RECOMP_UPSCALER=fsr3): only when the
     # FidelityFX SDK's API headers are in PS3RECOMP_FFX_SDK (default: deps/fidelityfx-sdk-2.4.0 beside Vulkan-Headers).
     # Nothing is linked: AMD's signed DLLs are loaded at run time (rebuild_win.py copies them beside the exe).
+    # Linux (fsr1, test switch PS3RECOMP_FFX_LINUX=1, default off): the same code dlopens libffx_fsr3_vk.so beside the
+    # exe, AMD's FSR 3.1.6 upscaler built from the SDK's MIT source by tools/ffx_linux/build_ffx_linux.py.
     target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_ffxup.cpp")
     if(NOT PS3RECOMP_FFX_SDK AND PS3RECOMP_VULKAN_INCLUDE_DIR)
         get_filename_component(PS3RECOMP_FFX_SDK "${PS3RECOMP_VULKAN_INCLUDE_DIR}/../../fidelityfx-sdk-2.4.0" ABSOLUTE)
     endif()
-    if(WIN32 AND PS3RECOMP_FFX_SDK AND EXISTS "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/api/include/ffx_api.h"
+    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND PS3RECOMP_FFX_SDK
+       AND EXISTS "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/api/include/ffx_api.h"
        AND EXISTS "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/upscalers/include/ffx_upscale.h")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_ffxup.cpp" APPEND PROPERTY COMPILE_DEFINITIONS PS3RECOMP_FFXUP=1)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_ffxup.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES
                      "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/api/include" "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/upscalers/include")
+        if(NOT WIN32)
+            target_link_libraries(ps3recomp_runtime PRIVATE ${CMAKE_DL_LIBS})
+        endif()
         message(STATUS "  FSR 3.1:      AMD FidelityFX SDK found (${PS3RECOMP_FFX_SDK})")
     else()
         message(STATUS "  FSR 3.1:      no AMD FidelityFX SDK in '${PS3RECOMP_FFX_SDK}': vk_ffxup.cpp is stubs (FSR 2.2 instead)")
