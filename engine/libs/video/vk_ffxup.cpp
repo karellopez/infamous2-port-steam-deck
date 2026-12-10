@@ -15,7 +15,12 @@
  * size. Guide: Kits/FidelityFX/docs/getting-started/ffx-api.md, techniques/super-resolution-upscaler.md.
  *
  * AMD's Vulkan backend uses fp16 and wave64 shader variants whenever the GPU offers them, so the device is
- * made with shaderFloat16 and subgroupSizeControl on when FSR may run (vk_ffxup_device_features, the backend). */
+ * made with shaderFloat16 and subgroupSizeControl on when FSR may run (vk_ffxup_device_features, the backend).
+ *
+ * Linux (fsr1, a test switch, default off): PS3RECOMP_FFX_LINUX=1 loads libffx_fsr3_vk.so from beside the exe with
+ * dlopen -- AMD's FSR 3.1.6 upscaler (MIT source of FSR SDK 2.4.0) built for Linux by tools/ffx_linux/
+ * build_ffx_linux.py, the same FSR API -- and the temporal choice runs it instead of FSR 2.2. No FSR 4 there (AMD
+ * ships FSR 4 only inside its signed Windows DLLs). Off or without the .so: FSR 2.2 as before. */
 #define VK_NO_PROTOTYPES
 #include "vk_ffxup.h"
 #include <stdio.h>
@@ -24,7 +29,8 @@
 #include <math.h>
 extern "C" int vk_postfx_upscaler(void);   /* vk_postfx.c */
 
-#if defined(PS3RECOMP_FFXUP) && defined(_WIN32)
+#if defined(PS3RECOMP_FFXUP) && (defined(_WIN32) || defined(__linux__))
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -32,16 +38,33 @@ extern "C" int vk_postfx_upscaler(void);   /* vk_postfx.c */
 #define NOMINMAX
 #endif
 #include <windows.h>
+typedef HMODULE ffx_lib_t;
+typedef wchar_t ffx_path_t;
+#define FFX_PATH(s) L##s
+#define FFX_PF "%ls"
+#else
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef void* ffx_lib_t;
+typedef char ffx_path_t;
+#define FFX_PATH(s) s
+#define FFX_PF "%s"
+#define __declspec(x)   /* ffx_api.h marks the entry points dllexport (for the library's own build) */
+#endif
 #include <ffx_api.h>
 #include <ffx_api_types.h>
 #include <vk/ffx_api_vk.h>
 #include <ffx_upscale.h>
+#if !defined(_WIN32)
+#undef __declspec
+#endif
 
 #define FFX_LOG(...) do { fprintf(stderr, "[RSX vulkan] [fsr3] " __VA_ARGS__); } while (0)
 
 static struct {
     int tried, ok, failed;
-    HMODULE dll;
+    ffx_lib_t dll;
     PfnFfxCreateContext create;
     PfnFfxDestroyContext destroy;
     PfnFfxQuery query;
@@ -56,8 +79,9 @@ static struct {
     char version[64];
 } F;
 
-static wchar_t s_dir[1024];
+static ffx_path_t s_dir[1024];
 
+#if defined(_WIN32)
 static const wchar_t* ffx_exe_dir(void)
 {
     if (!s_dir[0]) {
@@ -68,24 +92,69 @@ static const wchar_t* ffx_exe_dir(void)
     }
     return s_dir;
 }
+static void ffx_path(wchar_t* out, size_t n, const wchar_t* name) { swprintf(out, n, L"%ls\\%ls", ffx_exe_dir(), name); }
 static int ffx_file(const wchar_t* name)
 {
     wchar_t p[1100];
-    swprintf(p, sizeof p / sizeof p[0], L"%ls\\%ls", ffx_exe_dir(), name);
+    ffx_path(p, sizeof p / sizeof p[0], name);
     const DWORD a = GetFileAttributesW(p);
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
+static ffx_lib_t ffx_open(const wchar_t* p) { return LoadLibraryW(p); }
+static void* ffx_sym(ffx_lib_t l, const char* n) { return (void*)GetProcAddress(l, n); }
+static void ffx_close(ffx_lib_t l) { FreeLibrary(l); }
+static unsigned long ffx_err(void) { return (unsigned long)GetLastError(); }
+#define FFX_LIB_NAME L"amd_fidelityfx_loader_vk.dll"
+#else
+static const char* ffx_exe_dir(void)
+{
+    if (!s_dir[0]) {
+        const ssize_t n = readlink("/proc/self/exe", s_dir, sizeof s_dir - 1);
+        if (n <= 0) { s_dir[0] = 0; return s_dir; }
+        s_dir[n] = 0;
+        char* slash = strrchr(s_dir, '/');
+        if (slash) *slash = 0;
+    }
+    return s_dir;
+}
+static void ffx_path(char* out, size_t n, const char* name) { snprintf(out, n, "%s/%s", ffx_exe_dir(), name); }
+static int ffx_file(const char* name)
+{
+    char p[1100];
+    struct stat st;
+    ffx_path(p, sizeof p, name);
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+static ffx_lib_t ffx_open(const char* p) { return dlopen(p, RTLD_NOW | RTLD_LOCAL); }
+static void* ffx_sym(ffx_lib_t l, const char* n) { return dlsym(l, n); }
+static void ffx_close(ffx_lib_t l) { dlclose(l); }
+static unsigned long ffx_err(void) { return 0; }
+#define FFX_LIB_NAME "libffx_fsr3_vk.so"
+#endif
 
-/* AMD's DLLs beside the exe and not switched off (PS3RECOMP_FFX=0): asked before the device is made */
+/* Windows: AMD's DLLs beside the exe and not switched off (PS3RECOMP_FFX=0). Linux: PS3RECOMP_FFX_LINUX=1 (a test
+ * switch, default off) and libffx_fsr3_vk.so beside the exe. Asked before the device is made. */
 extern "C" int vk_ffxup_wanted(void)
 {
     static int w = -1;
     if (w < 0) {
         const char* e = getenv("PS3RECOMP_FFX");
+#if defined(_WIN32)
         w = !(e && *e == '0') && ffx_file(L"amd_fidelityfx_loader_vk.dll") && ffx_file(L"amd_fidelityfx_upscaler_vk.dll");
         if (!w && !(e && *e == '0'))
             FFX_LOG("amd_fidelityfx_loader_vk.dll / amd_fidelityfx_upscaler_vk.dll not beside the exe (%ls): FSR 3.1 off, FSR 2.2 instead\n",
                     ffx_exe_dir());
+#else
+        const char* lx = getenv("PS3RECOMP_FFX_LINUX");
+        const int on = lx && *lx == '1' && !(e && *e == '0');
+        w = on && ffx_file(FFX_LIB_NAME);
+        if (on && !w)
+            FFX_LOG("PS3RECOMP_FFX_LINUX=1 but %s is not beside the exe (%s): FSR 3.1 off, FSR 2.2 instead\n",
+                    FFX_LIB_NAME, ffx_exe_dir());
+        else if (w)
+            FFX_LOG("PS3RECOMP_FFX_LINUX=1: AMD FSR 3.1 (%s, built from AMD's MIT source) will be tried for the temporal choice\n",
+                    FFX_LIB_NAME);
+#endif
     }
     return w;
 }
@@ -102,16 +171,20 @@ extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDevic
     if (F.tried) return F.ok;
     F.tried = 1;
     if (!vk_ffxup_wanted()) return 0;
-    wchar_t p[1100];
-    swprintf(p, sizeof p / sizeof p[0], L"%ls\\amd_fidelityfx_loader_vk.dll", ffx_exe_dir());
-    F.dll = LoadLibraryW(p);
-    if (!F.dll) { FFX_LOG("could not load %ls (error %lu)\n", p, (unsigned long)GetLastError()); return 0; }
-    F.create = (PfnFfxCreateContext)(void*)GetProcAddress(F.dll, "ffxCreateContext");
-    F.destroy = (PfnFfxDestroyContext)(void*)GetProcAddress(F.dll, "ffxDestroyContext");
-    F.query = (PfnFfxQuery)(void*)GetProcAddress(F.dll, "ffxQuery");
-    F.dispatch = (PfnFfxDispatch)(void*)GetProcAddress(F.dll, "ffxDispatch");
-    F.configure = (PfnFfxConfigure)(void*)GetProcAddress(F.dll, "ffxConfigure");
-    if (!F.create || !F.destroy || !F.query || !F.dispatch) { FFX_LOG("the loader DLL lacks the FSR API entry points\n"); return 0; }
+    ffx_path_t p[1100];
+    ffx_path(p, sizeof p / sizeof p[0], FFX_LIB_NAME);
+    F.dll = ffx_open(p);
+#if defined(_WIN32)
+    if (!F.dll) { FFX_LOG("could not load " FFX_PF " (error %lu)\n", p, ffx_err()); return 0; }
+#else
+    if (!F.dll) { const char* de = dlerror(); FFX_LOG("could not load %s (%s)\n", p, de ? de : "?"); (void)ffx_err; return 0; }
+#endif
+    F.create = (PfnFfxCreateContext)ffx_sym(F.dll, "ffxCreateContext");
+    F.destroy = (PfnFfxDestroyContext)ffx_sym(F.dll, "ffxDestroyContext");
+    F.query = (PfnFfxQuery)ffx_sym(F.dll, "ffxQuery");
+    F.dispatch = (PfnFfxDispatch)ffx_sym(F.dll, "ffxDispatch");
+    F.configure = (PfnFfxConfigure)ffx_sym(F.dll, "ffxConfigure");
+    if (!F.create || !F.destroy || !F.query || !F.dispatch) { FFX_LOG("the FSR library lacks the FSR API entry points\n"); return 0; }
     F.phys = phys; F.dev = dev; F.gdpa = gdpa;
     /* the versions this GPU + driver + DLLs offer (newest first) */
     {
@@ -247,11 +320,11 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
 extern "C" void vk_ffxup_shutdown(void)
 {
     ffx_release();
-    if (F.dll) FreeLibrary(F.dll);
+    if (F.dll) ffx_close(F.dll);
     memset(&F, 0, sizeof F);
 }
 
-#else   /* built without the SDK, or not Windows: FSR 2.2.1 (vk_fsr2.inc) is the temporal FSR */
+#else   /* built without the SDK (or neither Windows nor Linux): FSR 2.2.1 (vk_fsr2.inc) is the temporal FSR */
 extern "C" int vk_ffxup_wanted(void) { return 0; }
 extern "C" int vk_ffxup_init(VkPhysicalDevice p, VkDevice d, PFN_vkGetDeviceProcAddr g) { (void)p; (void)d; (void)g; return 0; }
 extern "C" int vk_ffxup_ready(void) { return 0; }
