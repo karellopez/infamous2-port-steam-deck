@@ -3020,6 +3020,8 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3RECOMP_FG_PACE / _TRACE / _SEQ / _DEBUG_VIEW / _DEBUG_TEAR / _PASSPROF | unset (fx3, checks) | unset | ours | 0: both presents at once / a file of each present's time / PS3RECOMP_SHOT_SEQ of the generated (gen), shown (real) or both / AMD's debug drawing / per-pass GPU times |
 | PS3RECOMP_FG_TEST_FS / _TEST_UP | unset (fx3, tests) | unset | ours | every N s a fullscreen flip / an upscaler change through the menu's appliers |
 | PS3RECOMP_FFX_MEMFIX | 1 (fx3, read by both FFX libraries) | 1 | ours | AMD's backend never allocates RADV's DEVICE_COHERENT / UNCACHED memory type; 0 = AMD's pick (FSR 3.1 pass 7.3 ms instead of 3.6, frame generation 20-26 ms instead of ~4.5) |
+| PS3RECOMP_FFX_HISTFIX | 1 (fs3, branch fsr-v064, read by the Linux FSR 3.1 library) | 1 | ours | FSR 3.1's history where the motion vector is exactly 0: the texel itself (at rest the picture stays as sharp as FSR 2.2's); 0 = AMD's 4x4 Lanczos resampling there, which blurred the picture a little more every still frame (the accumulate pass is built both ways) |
+| PS3RECOMP_FFX_CFG / _MVSCALE | unset (fs3, test switches) | unset | ours | AMD's upscaler tuning keys `<key>=<value>,...` (0 velocity, 1 reactiveness, 2 shading change, 3 accumulation a frame, 4 least disocclusion accumulation) / the motion vectors' scale for FSR 3.1 |
 | PS3_LIVEAB switch PS3RECOMP_FRAMEGEN | (fx3) | | ours | the in-run A/B can flip frame generation |
 | PS3RECOMP_FG_RESETFIX | 1 (fg2, branch fsr-v064) | 1 | ours | frame generation's own once-only reset (a camera cut, a resolution / upscaler change); 0 = the temporal upscaler's flag, never cleared without one: every generated frame a copy of the real one |
 | PS3RECOMP_FG_HUDLESS | 1 (fg2) | 1 | ours | the game's HUD kept out of interpolation: the picture before the HUD, through the same post chain, is AMD's HUD-less input; 0 = the HUD interpolated with the scene (a ghosted minimap) |
@@ -3472,6 +3474,34 @@ nothing installed)**
   frame per real one); the hold means at most ~44 real a second at 90 Hz (the player's copy cap 60: 59.1 real without FG, 43.8
   with it, but 87.5 shown); fg2a carries mg24r's profiles as a stand-in (an install wants the usual PGO retrain); Windows has no
   frame generation.
+
+**FSR 3.1 as sharp as FSR 2.2 at rest (agent fs3, 2026-12-11; branch fsr-v064 af63f0c, test exe work/port/fs3a; work/bench/fs3)**
+- *The cause:* AMD's history reprojection resamples the previous output through its 4x4 Lanczos sampler (HistorySample)
+  every frame. On the Deck (our DXC and glslang builds alike, FP16 and FP32 alike) that blurs the history a little even
+  where the motion vector is exactly zero, and at rest the blur adds up frame after frame: "steady but soft".
+- *Ruled out, one variable a run (plaza at rest, Steam Deck Quality, AMD's debug view):* the reactive mask (none: same),
+  AMD's shading change (scale 0: same), the motion vectors (scale 0: same; 0 at rest), resets (1 at the start, then 0),
+  the jitter (the measured shift between two probed frames +0.49 / +0.85 px = the delta passed +0.50 / +0.85; flipped or
+  zero jitter barely changed the picture), FP16 (the FP32 passes: same). Accumulation was full (1.0) and FrameIndex > 0
+  (a patched debug view). With no accumulation (tuning key 3 = 0) the picture was already 2.4x sharper.
+- *The fix (PS3RECOMP_FFX_HISTFIX, default on; =0 = AMD's):* tools/ffx_linux/build_ffx_linux.py patches
+  ReprojectHistoryColor: where the vector is exactly zero and the output size did not change, the history texel itself
+  (which is what the reprojection should return there). The accumulate pass is also built unpatched; the switch picks it.
+  The library grows 2.42 -> 4.36 MB. Motion is unchanged (the fix only acts at zero motion).
+- *Detail at rest (plaza f600, mean |luma step|, far facade H / V, grass H / V):*
+  - Steam Deck Quality: FSR 2.2 7.13 / 9.29, 5.56 / 9.20; FSR 3.1 before 2.55 / 3.01, 1.15 / 2.10; after 6.79 / 8.84,
+    4.88 / 8.74 (95 / 95 %, 88 / 95 % of FSR 2.2; before 36 / 32 %, 21 / 23 %).
+  - The player's settings copy (render 1.5, 77 %): FSR 2.2 6.12 / 8.08, 4.86 / 8.40; FSR 3.1 before 1.87 / 3.03,
+    1.06 / 1.89; after 6.15 / 9.03, 5.15 / 7.83.
+  - Moving (street f200, player's copy, facade / walkers): FSR 2.2 5.54 / 3.72, 4.15 / 5.23; FSR 3.1 before 4.52 / 2.96,
+    3.38 / 4.70; after 4.44 / 2.93, 3.36 / 4.74 (unchanged).
+- *Cost (one round only, frame-stepped plaza / street, before vs after):* Deck Quality 63.77 -> 62.38, player's copy
+  plaza 52.61 -> 51.51, street 51.78 -> 52.42. Eight unfixed FSR 3.1 plaza runs (test switches) spread 62.46-63.77, so
+  this is within single-run noise; to be confirmed with 3 rounds.
+- *Shots:* work/bench/fs3/shots (FSR 2.2 / FSR 3.1 before / after: full frames at half size + 1:1 crops; the upscaler's
+  output before the HUD; FSR 2.2 and FSR 3.1 runs stand a few frames apart, so the framing differs slightly).
+- *Open:* why AMD's sampler is not exact at a zero offset here (the in-motion softness may share the cause), 3-round
+  cost, a long run.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
