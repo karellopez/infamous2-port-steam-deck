@@ -771,7 +771,8 @@ static void page_graphics(Rows& R)
              "built from AMD's source with the game"
 #endif
              ) + "): steady on still detail, but in this game much softer than FSR 2.2 (measured on a Steam Deck: about a third of "
-          "FSR 2.2's fine detail when the view is still) and it needs more graphics card time (about 15% fewer fps there). DLSS: "
+          "FSR 2.2's fine detail when the view is still) and it needs a little more graphics card time (3.6 ms a frame there, FSR 2.2 "
+          "about 3.3; it was twice that before this version). DLSS: "
           "NVIDIA's temporal one (NVIDIA RTX cards only). Auto (default): DLSS on NVIDIA RTX, else "
 #ifdef _WIN32
           "AMD's FSR (FSR 2.2 without AMD's files)"
