@@ -405,7 +405,8 @@ static void page_display(Rows& R)
     /* [layout] "Present mode" until 2026-12-05: the same values (kPresent: fifo, mailbox, immediate) */
     mrow_choice(R, "present", "V-Sync", vs({ "On", "Fast (Mailbox)", "Off (Immediate)" }), s_ui.present,
                 [](int i) { s_ui.present = i; apply_setting(V_PRESENT, kPresent[i]); })
-        .d("Fast: low input lag, no tearing. Off may tear.").c(0).live(V_PRESENT);
+        .d("Fast: low input lag, no tearing. Off may tear. While Frame generation is on, the picture goes out as On (none of "
+           "its pictures dropped).").c(0).live(V_PRESENT);   /* (fg2) */
     mrow_toggle(R, "full", "Fullscreen", s_ui.fullscreen, [](bool on) { s_ui.fullscreen = on; apply_setting(V_FULLSCREEN, on ? "1" : "0"); })
         .d("Borderless. Also Alt+Enter or F11.").c(0).live(V_FULLSCREEN);
     mrow_toggle(R, "capture", "Capture-friendly window", s_ui.capture, [](bool on) { s_ui.capture = on; apply_setting(V_CAPTURE, on ? "1" : "0"); })
@@ -796,16 +797,20 @@ static void page_graphics(Rows& R)
           fg_rates(&fr, &fs);   /* the shown and the real frames per second over the last second */
           st = fs > 0.0f ? sfmt("Now: %.0f frames a second drawn by the game, %.0f shown.", fr, fs)
                          : std::string("On: it starts with the next gameplay frames (menus, movies and loading show the game's frames alone).");
-          if (s_refresh_hz > 0) st += sfmt(" This display: %d Hz: a frame rate cap of %d gives %d shown.", s_refresh_hz, s_refresh_hz / 2, (s_refresh_hz / 2) * 2);
+          if (s_refresh_hz > 0) st += sfmt(" This display: %d Hz: at most %d shown, so while this is on the game runs at most %d.",
+                                           s_refresh_hz, s_refresh_hz, s_refresh_hz / 2);   /* (fg2) */
       }
-      r.d("Shows an extra, made-up picture between each two the game draws (AMD FSR 3 frame generation: optical flow + frame "
-          "interpolation), so motion looks smoother: up to twice the frames on screen. The game itself does not run faster: the "
-          "controls answer at the game's own frame rate, about half a frame later than with this off, and fast motion can show "
-          "small smears or doubled edges in the made-up pictures (the game's HUD is part of them; this menu and the FPS counter "
-          "are drawn on every shown picture, never made up). Best with V-Sync On or Fast and the Frame rate cap at half the "
-          "screen's refresh (45 on a 90 Hz Steam Deck OLED, 30 on the 60 Hz LCD), and only when the game already holds that cap. "
-          "Works with any Upscaler (or none). Do not use it together with Lossless Scaling's frame generation (the lsfg-vk "
-          "layer): pick one.")
+      /* (fg2, 2026-12-11) any cap; V-Sync while on; the display's limit said plainly */
+      r.d("Shows an extra, made-up picture half way between each two the game draws (AMD FSR 3 frame generation: optical flow + "
+          "frame interpolation), so motion looks smoother: twice the pictures on screen at any Frame rate cap (30 gives 60 shown) "
+          "or none. The game itself does not run faster: the controls answer at the game's own frame rate, about half a frame "
+          "later than with this off. While it is on, the picture goes out with V-Sync On whatever the V-Sync row says (each "
+          "shown picture gets its own refresh, none is dropped), and a screen shows at most its refresh rate: on the 90 Hz Steam "
+          "Deck OLED at most 90 a second, so the game is held to 45 when it could run faster. On the OLED, 60 shown (a 30 cap) "
+          "alternate one and two refreshes; a 45 cap, or the screen at 60 Hz (Steam menu > Performance > refresh rate), makes "
+          "every shown picture the same length. Fast motion can show small smears or doubled edges in the made-up pictures (the "
+          "game's HUD is part of them; this menu and the FPS counter are drawn on every shown picture, never made up). Works "
+          "with any Upscaler (or none). Do not use it together with Lossless Scaling's frame generation (the lsfg-vk layer): pick one.")
        .c(3).live(V_FRAMEGEN).off(!fg_here && !s_ui.framegen).st(st); }
     /* [aa] feat/aa: one choice for post AA + MSAA, and the thin-lines switch (vk_overlay_aa.inc) */
     { const int a = aa_choice_get();
