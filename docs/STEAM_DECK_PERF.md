@@ -3011,6 +3011,10 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3_SPU_NATIVE_ORDER | 1 (j211) | 1 | ours | an image's own SPU native before an any-image one at the same address (job 211's 0x45F8 vs the audio output loop); 0 = before (registration order) |
 | PS3RECOMP_FSR_DEPTH_FIX | 1 (fx1, branch fsr-v064) | 1 | ours | the temporal FSRs' shared camera / depth inputs: 0.01 m a unit, the vectors' y flip, the wall-clock frame time; 0 = before |
 | PS3RECOMP_FSR_PROBE / PS3RECOMP_FSR_METERS | unset (fx1, checks) | unset | ours | dump FSR's inputs of a few frames / override the metres a unit |
+| PS3RECOMP_UPSCALER = fsr22 / fsr31 / fsr4 | new values (fx2, branch fsr-v064) | fsr3 (Steam Deck Quality) | ours | F2 > Quality > Upscaler by name: FSR 2.2 / AMD FSR 3.1 / AMD's newest (FSR 4 where AMD's Windows DLL offers it); fsr3 and Auto keep their meaning (Linux FSR 2.2, Windows AMD's newest) |
+| PS3RECOMP_FFX / PS3RECOMP_FFX_LINUX | unset (fx2: FSR 3.1 used when libffx_fsr3_vk.so is beside the exe) | unset | ours | =0: no FSR 3.1 library, no device features for it (the device as before fx2); PS3RECOMP_FFX_LINUX=1 (fsr1's) also makes fsr3 / Auto run FSR 3.1 |
+| PS3RECOMP_FFX_FP16 | unset (fx2, a comparison switch, read by the library) | unset | ours | =0: FSR 3.1's FP32 passes instead of AMD's FP16 choice |
+| PS3RECOMP_FFX_LINUX_BUILD (CMake) / PS3RECOMP_DXC | ON / newest deps/dxc-*/bin/dxc (fx2) | ON | ours | the engine's build makes libffx_fsr3_vk.so beside the game (optional); OFF = not made |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3276,6 +3280,41 @@ exes work/port/fx1a (the merge) / fx1b (2d52bcb), mg23r profiles as a stand-in)*
   ms); the fix adds no GPU work. fps (3 rounds): Steam Deck Quality (FSR 2.2) +0.36 % (SE 0.59), Steam Deck (no
   upscaler) -0.82 % (SE 1.23): no cost; with the upscaler off none of this code runs (no "[up] FSR inputs" / vector line in
   the logs).
+
+**FSR 3.1 on Linux as a real option, the Upscaler row FSR 1 / FSR 2.2 / FSR 3.1 (agent fx2, 2026-12-11 night; branch fsr-v064
+4db6586 + 78db056 (code) + the docs commit; NOTES.md "FSR 3.1 on Linux as a real option (agent fx2)"; test exe work/port/fx2a,
+mg23r profiles as a stand-in; measured on work/port/fx2t = the same FSR code, fx1a's module)**
+- **FP16 through DXC:** Microsoft's DXC v1.10.2611 (the official Linux release; sha256 = the release page's digest; the
+  permission system let it run). AMD's FP16 variants (the 16-bit tables its backend picks on a GPU with shaderFloat16) are
+  built with FFX_HALF 1 / SM 6.2, the rest FP32; in FSR 3.1.6 only the two pyramid passes have half floats. The device now
+  also turns on shaderInt16 and VK_KHR_compute_shader_derivatives (DXC's pyramid passes) when FSR may run.
+  **FP16 brings nothing measurable:** FSR pass 7.45 ms (FP16, SE 0.36) / 6.91 (DXC FP32, SE 0.06) / 8.49 (fsr1's glslang FP32,
+  SE 0.48) a frame, 3 runs each -- ruled by FSR 3.1's two states (5 s windows at ~5.8-6.0 or ~9.3-10.6 ms in every build);
+  in the windows that match the three are equal (9.32 / 9.31 / 9.29 ms). Pictures: FP16 vs FP32 like two runs of one build;
+  the three builds' detail within a few per cent of each other. **FSR 3.1's softness is not the shader build** (nor the
+  inputs: fx1).
+- **Built by the normal build:** engine/CMakeLists.txt makes libffx_fsr3_vk.so + AMD's licence beside the game in every Linux
+  build with the SDK (optional: a failure is a note and FSR 2.2); tools/setup.sh fetches the 72 SDK files it needs (1.4 MB,
+  SHA-256 each, at the v2.4.0 commit, all or nothing; a full clone is 559 MB) and DXC (SHA-256 checked); neither can stop
+  setup. The library built from the fetched files is byte-identical to the one from the full SDK (fccd58db).
+- **Fallback:** without the library, switched off (PS3RECOMP_FFX=0), without compute derivatives or when AMD's context fails,
+  "FSR 3.1" runs FSR 2.2 with one line "[up] AMD FSR 3.1 was picked, but <why>: FSR 2.2 runs instead".
+- **Menu:** F2 > Quality > Upscaler: Auto / FSR 1 / FSR 2.2 / FSR 3.1 [/ FSR 4 where AMD's Windows DLL offers it] / DLSS, live
+  (no restart; the switch resets the new one's history); saved as fsr22 / fsr31 / fsr4; fsr3 (Steam Deck Quality's) and Auto
+  unchanged (FSR 2.2 on Linux); the Now lines name what runs ("AMD FSR 3.1.6 (temporal)"). Menu shots in work/bench/fx2/shots.
+- **FSR 3.1 vs FSR 2.2 at Steam Deck Quality** (3 rounds, 15 runs): 48.67 fps (SE 0.15) vs 57.55 (SE 0.48): **-15.42 % (SE
+  0.50; -14.60 -16.33 -15.34)**; GFX 1,404 vs 982 MHz, CPU 6.1 vs 8.0 W in the same 15 W, main thread +2.3 ms. FSR pass 7.45 vs
+  3.26 ms. Detail (mean neighbour luma step in fixed regions): running down the street FSR 3.1 keeps 70-80 % of FSR 2.2's, at
+  rest in the plaza about 30 % (far facade H 3.1-3.4 vs 9.2-10.5). **Steam Deck Quality keeps FSR 2.2.**
+- **Nothing changes with FSR 3.1 not picked:** no FSR 3.1 context or dispatch in any FSR 2.2 / no-upscaler run (only the library
+  loaded and its device features on). fps, fx2a, 4 rounds: Steam Deck Quality (FSR 2.2) 57.90 (SE 0.22) vs the same with
+  PS3RECOMP_FFX=0 58.10 (SE 0.34): -0.35 % (SE 0.32); fx1b 58.21 (SE 0.27); first sitting fx1b vs fx2t +1.81 % (SE 1.51) with FSR
+  2.2, +0.77 % (SE 1.11) with no upscaler: within the noise (main thread +0.14 ms, SE 0.03, written down). Pictures fx1b vs
+  fx2t inside each build's own run-to-run spread (no upscaler 25.9 / 41.0 / 31.8 dB; FSR 2.2 27.9 / 24.5 / 22.4 dB vs 23.1 /
+  21.4 / 20.0 between two fx2t runs).
+- **Open:** why FSR 3.1 is this soft here (not the inputs, not the build: next the reactive mask, a zero-jitter run, AMD's
+  own DLL on Windows); its two pass-time states; the Windows FSR 3.1 / FSR 4 split (untested here); setup.sh's new step run
+  as a whole and the sysroot toolchain (its parts were run by hand); the launchers' tables (still Auto / FSR 1 / FSR / DLSS).
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
