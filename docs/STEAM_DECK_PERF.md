@@ -3311,7 +3311,9 @@ mg23r profiles as a stand-in; measured on work/port/fx2t = the same FSR code, fx
 - **FSR 3.1 vs FSR 2.2 at Steam Deck Quality** (3 rounds, 15 runs): 48.67 fps (SE 0.15) vs 57.55 (SE 0.48): **-15.42 % (SE
   0.50; -14.60 -16.33 -15.34)**; GFX 1,404 vs 982 MHz, CPU 6.1 vs 8.0 W in the same 15 W, main thread +2.3 ms. FSR pass 7.45 vs
   3.26 ms. Detail (mean neighbour luma step in fixed regions): running down the street FSR 3.1 keeps 70-80 % of FSR 2.2's, at
-  rest in the plaza about 30 % (far facade H 3.1-3.4 vs 9.2-10.5). **Steam Deck Quality keeps FSR 2.2.**
+  rest in the plaza about 30 % (far facade H 3.1-3.4 vs 9.2-10.5). **Steam Deck Quality keeps FSR 2.2.** *(fx4, 2026-12-11:
+  re-measured with fx3's memory fix, the same sitting and copies: FSR 3.1 vs FSR 2.2 **+0.86 % (SE 1.24)**, pass 3.59 vs 3.32 ms;
+  FSR 3.1 with PS3RECOMP_FFX_MEMFIX=0 -15.13 % (SE 0.77): the -15 % above was AMD's memory pick. Just as soft as here.)*
 - **Nothing changes with FSR 3.1 not picked:** no FSR 3.1 context or dispatch in any FSR 2.2 / no-upscaler run (only the library
   loaded and its device features on). fps, fx2a, 4 rounds: Steam Deck Quality (FSR 2.2) 57.90 (SE 0.22) vs the same with
   PS3RECOMP_FFX=0 58.10 (SE 0.34): -0.35 % (SE 0.32); fx1b 58.21 (SE 0.27); first sitting fx1b vs fx2t +1.81 % (SE 1.51) with FSR
@@ -3345,8 +3347,8 @@ toggle runs) and on fx3a (latency, GPU cost, nothing changes, the long run))**
   DEVICE_COHERENT | DEVICE_UNCACHED type 7): frame generation cost 20-26 ms of GPU time a frame, its atomic passes 10-30x slow.
   Fixed for both FFX libraries (PS3RECOMP_FFX_MEMFIX=0 = before): frame generation **4.4-4.9 ms generate + 0.3 ms prepare** a
   frame (GPU profiler; optical flow ~2.7 of it); with Upscaler quality Off the vectors pass it needs alone 0.09 ms. **FSR 3.1's pass 3.62 / 3.64 ms instead of 7.90 / 6.60** (2 runs each; profiled
-  fps 57.2 / 56.2 vs 48.5 / 51.5): fx2's "two states" were this; its -15 % against FSR 2.2 should mostly go (not re-measured side
-  by side tonight). Its softness is not this.
+  fps 57.2 / 56.2 vs 48.5 / 51.5): fx2's "two states" were this; its -15 % against FSR 2.2 is gone (fx4 re-measured it side
+  by side: +0.86 %, SE 1.24). Its softness is not this.
 - **At a 45 cap, real clock (street walk, Steam Deck preset, mailbox, the 89.9 Hz panel), one run each unless said:** FG off
   45.0 / 44.9 fps (2 runs); FG on real 45.0 / 44.9, **shown 90.0**; no upscaler / FSR 2.2 / FSR 3.1 / FSR 1 all hold 44.8-45.0 real,
   90.0 shown. Shown-frame intervals (present calls) **median 11.10 ms, p95 11.4-12.1, p99 12.1-13.0, 99-100 % within 2 ms**,
@@ -3370,9 +3372,37 @@ toggle runs) and on fx3a (latency, GPU cost, nothing changes, the long run))**
   frame (T/2 + its GPU time + 2 ms), ~7 ms later for the first picture that shows a change (the generated one). Not measured at
   the screen (the input probe does not follow these presents).
 - **Open:** alt-tab and a real F11 by hand (the flips went through F11's own applier), the LCD Deck's 60 Hz, gamescope (Game
-  Mode), Windows (no frame generation there: AMD's DLLs not wired for it), the launchers' tables, the input probe (it does not
+  Mode; fx4: a nested gamescope works, below), Windows (no frame generation there: AMD's DLLs not wired for it), the launchers' tables, the input probe (it does not
   follow frame generation's presents), per-object motion vectors (#158: walkers and cars carry the camera's motion only, so their
   generated frames rely on optical flow).
+
+**FSR 3.1 vs FSR 2.2 again, frame generation under gamescope, the hd18 candidate (agent fx4, 2026-12-11 morning; branch fsr-v064
+fc75430 (the Upscaler row's help) + the docs commit; NOTES.md "FSR 3.1 vs FSR 2.2 again, frame generation under gamescope, the hd18
+candidate (agent fx4)"; nothing installed)**
+- **FSR 3.1 vs FSR 2.2 with fx3's memory fix** (fx3a, Steam Deck Quality copies, quick street frame-stepped, async present, 3 rounds
+  rotating): 57.97 fps (SE 0.47) vs 57.49 (SE 0.82): **+0.86 % (SE 1.24): the same fps.** FSR 3.1 with PS3RECOMP_FFX_MEMFIX=0 in the
+  same sitting: 48.78 (SE 0.26), -15.13 % (SE 0.77) = fx2's -15.42 %: that gap was AMD's memory pick. Pass times (GPU profiler, 3
+  rounds): FSR 3.1 **3.59 ms** (SE 0.04) vs FSR 2.2 **3.32** (SE 0.05), every 5 s window 3.5-4.2 ms (fx2's two states gone). FSR 3.1's
+  p99 +4.0 ms (SE 0.49). **Still soft:** street detail ~70 % of FSR 2.2's, at rest in the plaza a third (far facade) to a fifth
+  (grass); the memory type does not change the picture. Steam Deck Quality keeps FSR 2.2; the row's help now says "the same frame
+  rate as FSR 2.2" (fc75430); README too. Crops: work/bench/fx4/shots.
+- **Frame generation under gamescope** (a nested gamescope with Game Mode's game-side flags: -w 1280 -h 800 -W 1280 -H 800 -r 90|60
+  -f --max-scale 2 --hide-cursor-delay 3000 --fade-out-duration 200, the gamescope WSI layer on, mailbox; fx3a, street walk real
+  clock, one run each): **-r 90 cap 45: 44.9 real / 89.9 shown, intervals median 11.10 ms, p99 12.74, 99 % within 2 ms** (FSR 2.2 +
+  FG 44.6 / 89.1, p99 14.57, 97 %); **-r 60 cap 30 (LCD-like): 30.0 / 60.0, median 16.66, p99 17.89 (FSR 2.2 18.94), 99-100 %**, and
+  gamescope's own count of frames received 59.8 a second; FG off at -r 90 cap 45: 45.0, gamescope 44.95. No stall, no acquire
+  timeout; the port's overlay crisp in gamescope's own screenshots. The desktop's KWin fullscreen did worse in the same sitting
+  (41.0 / 82.0, p99 19.6). gamescope drops GLIBC_TUNABLES for its children (it has cap_sys_nice): fine for players (play.sh sets
+  it inside gamescope), the bench wrapper sets it again. Not done: the real Game Mode session (DRM path, Steam's limiter), the LCD
+  panel itself, Windows.
+- **The hd18 candidate** (exe dir **work/port/hd18c**, code fc75430; fresh PGO retrain **mg24r** in work/pgo-edge18 = cz5's recipe on
+  this code with frame generation and the upscaler off as in the Deck preset; engine "only main without profile", module "every
+  function matched"; the six files the normal build puts beside the game, incl. libffx_fsr3_vk.so and libffx_fg_vk.so): vs hd17c
+  (the installed hd17), quick street 4 rounds **+0.74 % (SE 0.62)**; the plaza 5 rounds: 2 same-scene pairs +2.58 % (SE 2.70), heavy-scene means 65.38 vs 64.82; live checks (JOBS_VERIFY, J204=2,
+  SPU_API_DIRECT=2, EDGE_GPU=2, J211=2) all 0 differ; a 60 s start as hd17c's plus the two library lines; frame generation and FSR
+  3.1 each started once; under gamescope 45 -> 89.9 shown (p99 12.6 ms, gamescope received 89.1 a second). Install / smoke scripts
+  written, not run: work/bench/briefs/hd18-install.sh `<commit> hd18c` (installed must be hd17 702174a; the six files; 10 new tracked
+  paths, none in E; new key PS3RECOMP_FRAMEGEN; UPSCALER values fsr22 / fsr31 / fsr4) and hd18-smoke.sh.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
