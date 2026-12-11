@@ -635,19 +635,26 @@ static void* fgp_thread(void* arg)
             const u64 want = done + 2000000ull;
             if (tg > want) tg -= (tg - want > 1000000ull ? 1000000ull : tg - want);
         }
+        /* (fg2) the least spacing with 2 % to spare: a FIFO present a little early just waits for its refresh, while each
+         * wake-up's own lateness (~0.1-0.3 ms) added to an exact refresh kept a phase that came late from catching up when
+         * the game was held near half the refresh (a cap of 30 on a 60 Hz screen: the real frame 56 ms after its submit) */
+        const u64 rmin_s = rmin - rmin / 50u;
         if (s_fgp.pace) fgp_sleep_paced(tg);
-        if (rmin && s_fgp.last_real) fgp_sleep_until(s_fgp.last_real + rmin);   /* (fg2) never two presents in one refresh */
+        if (rmin && s_fgp.last_real) fgp_sleep_until(s_fgp.last_real + rmin_s);   /* (fg2) never two presents in one refresh */
         const u64 t1 = fgp_now();
         fgp_present(sc, gi, 0, fno, tg, ts);
         fgp_note(0, t1, tg);
-        const u64 tr = t1 + half;
+        /* (fg2) the real frame half an interval after the generated one's PLANNED time (not its wake-up: the lateness of
+         * every wake-up then adds up), unless that was more than 2 ms ago */
+        const u64 base = s_fgp.fixed_pace && tg <= t1 && t1 - tg < 2000000ull ? tg : t1;
+        const u64 tr = base + half;
         if (s_fgp.pace) fgp_sleep_paced(tr);
-        if (rmin) fgp_sleep_until(t1 + rmin);
+        if (rmin) fgp_sleep_until(t1 + rmin_s);
         const u64 t2 = fgp_now();
         fgp_present(sc, ri, 1, fno, tr, ts);
         fgp_note(1, t2, tr);
         s_fgp.lat_ms += (double)(t2 - ts) / 1e6; s_fgp.n_lat++;
-        s_fgp.last_real = t2;
+        s_fgp.last_real = s_fgp.fixed_pace && tr <= t2 && t2 - tr < 2000000ull ? tr : t2;   /* (fg2) the planned time likewise */
         pthread_mutex_lock(&s_fgp.m);
         __atomic_store_n(&s_fgp.head, s_fgp.head + 1u, __ATOMIC_RELEASE);
         pthread_cond_broadcast(&s_fgp.cv);
