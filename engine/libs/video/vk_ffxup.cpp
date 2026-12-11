@@ -366,6 +366,28 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
                 F.version[0] ? F.version : "?", (unsigned long long)pv.versionId,
                 over ? " (picked: FSR 3)" : F.want == 4 && vi < 0 ? " (no FSR 4 here: the newest)" : "",
                 linear ? ", colour as linear (PS3RECOMP_FFX_LINEAR=1)" : "");
+#if !defined(_WIN32)
+        /* (fs3) the Linux library's history at rest (tools/ffx_linux/build_ffx_linux.py: the texel itself where the
+         * vector is zero; AMD's 4x4 Lanczos resampling there blurred the picture more every still frame) */
+        { const char* e = getenv("PS3RECOMP_FFX_HISTFIX");
+          FFX_LOG("history at rest: %s\n", e && *e == '0' ? "AMD's resampling (PS3RECOMP_FFX_HISTFIX=0)"
+                                                          : "the texel itself (PS3RECOMP_FFX_HISTFIX=0 = AMD's resampling)"); }
+#endif
+        /* (fs3) PS3RECOMP_FFX_CFG=<key>=<value>[,...] (test switch): AMD's upscaler tuning keys (ffx_upscale.h
+         * FFX_API_CONFIGURE_UPSCALE_KEY_*: 0 velocity factor, 1 reactiveness scale, 2 shading change scale,
+         * 3 accumulation added per frame, 4 least disocclusion accumulation) */
+        { const char* e = getenv("PS3RECOMP_FFX_CFG");
+          for (const char* p = e; p && *p && F.configure; ) {
+              char* q; const long k = strtol(p, &q, 10);
+              if (*q != '=') break;
+              float v = strtof(q + 1, &q);
+              ffxConfigureDescUpscaleKeyValue kv;
+              memset(&kv, 0, sizeof kv);
+              kv.header.type = FFX_API_CONFIGURE_DESC_TYPE_UPSCALE_KEYVALUE;
+              kv.key = (uint64_t)k; kv.ptr = &v;
+              FFX_LOG("tuning key %ld = %g (PS3RECOMP_FFX_CFG): %u\n", k, v, (unsigned)F.configure(&F.ctx, &kv.header));
+              p = *q == ',' ? q + 1 : q;
+          } }
         reset = 1;
     }
     ffxDispatchDescUpscale d;
@@ -380,6 +402,11 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
     d.output = ffx_res(out, FFX_API_RESOURCE_USAGE_UAV);
     d.jitterOffset.x = cam->jitter[0]; d.jitterOffset.y = cam->jitter[1];
     d.motionVectorScale.x = 1.0f; d.motionVectorScale.y = 1.0f;   /* render pixels */
+    { static float msx = -1e9f, msy = 1.0f;   /* (fs3) PS3RECOMP_FFX_MVSCALE=<x>[,<y>] (test switch): the vectors' scale */
+      if (msx == -1e9f) { msx = 1.0f; const char* e = getenv("PS3RECOMP_FFX_MVSCALE");
+                          if (e && *e) { char* q; msx = msy = strtof(e, &q); if (*q == ',') msy = strtof(q + 1, NULL);
+                                         FFX_LOG("vector scale %g, %g (PS3RECOMP_FFX_MVSCALE)\n", msx, msy); } }
+      d.motionVectorScale.x = msx; d.motionVectorScale.y = msy; }
     d.renderSize.width = color->w; d.renderSize.height = color->h;
     d.upscaleSize.width = out->w; d.upscaleSize.height = out->h;
     d.enableSharpening = true;
@@ -402,6 +429,10 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
         return 0;
     }
     if (F.n++ == 0u) FFX_LOG("first frame (%s)\n", F.version[0] ? F.version : "?");
+    { static unsigned nr;   /* (fs3) how often the history starts afresh (a reset every frame would keep it from accumulating) */
+      nr += d.reset ? 1u : 0u;
+      if (F.n % 600u == 0u) { FFX_LOG("frames %u: %u resets in the last 600, jitter (%+.3f, %+.3f)\n", F.n, nr,
+                                      d.jitterOffset.x, d.jitterOffset.y); nr = 0; } }
     return 1;
 }
 

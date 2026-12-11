@@ -31,7 +31,10 @@ import argparse, concurrent.futures, hashlib, os, re, shutil, struct, subprocess
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 PASSES = ["autogen_reactive", "accumulate", "luma_pyramid", "prepare_reactivity", "prepare_inputs", "shading_change",
-          "rcas", "shading_change_pyramid", "luma_instability", "debug_view"]
+          "rcas", "shading_change_pyramid", "luma_instability", "debug_view", "accumulate_h0"]
+# (fs3) pseudo-passes: the same pass file built with extra defines (accumulate_h0 = AMD's history reprojection at rest,
+# picked by PS3RECOMP_FFX_HISTFIX=0; see copy_and_patch)
+PASS_FILE = {"accumulate_h0": ("accumulate", ["-DFFX_PS3_HISTORY_LOAD=0"])}
 OPTIONS = ["FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE", "FFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT",
            "FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS", "FFX_FSR3UPSCALER_OPTION_JITTERED_MOTION_VECTORS",
            "FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH", "FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING"]
@@ -84,6 +87,45 @@ def copy_and_patch(sdk, src):
     patch_once(os.path.join(src, "upscalers/fsr3/include/ffx_fsr3upscaler.h"),
                "#define FFX_FSR3UPSCALER_CONTEXT_SIZE (FFX_SDK_DEFAULT_CONTEXT_SIZE)",
                "#define FFX_FSR3UPSCALER_CONTEXT_SIZE (FFX_SDK_DEFAULT_CONTEXT_SIZE * 2)  /* fsr1: Linux, 4-byte wchar_t */")
+    # (fs3, 2026-12-11) the history at rest: AMD's reprojection resamples the previous output through its 4x4 Lanczos
+    # sampler (HistorySample) every frame; on the Deck (RADV, DXC and glslang builds alike) that blurs it a little even
+    # where the vector is exactly zero, and at rest the blur adds up frame after frame (fs3: the plaza at rest kept
+    # 21-35 % of FSR 2.2's fine detail; loading the history texel itself there: 90-100 %). Where the vector is exactly
+    # zero and the output size did not change, the reprojection IS that texel: load it. FFX_PS3_HISTORY_LOAD=0 = AMD's
+    # (the accumulate pass is built both ways; PS3RECOMP_FFX_HISTFIX=0 picks AMD's at run time, shaderblobs below).
+    patch_once(os.path.join(src, "upscalers/fsr3/include/gpu/fsr3upscaler/ffx_fsr3upscaler_reproject.h"),
+               "void ReprojectHistoryColor(const AccumulationPassCommonParams params, FFX_PARAMETER_INOUT AccumulationPassData data)\n",
+               "#ifndef FFX_PS3_HISTORY_LOAD\n#define FFX_PS3_HISTORY_LOAD 1\n#endif\n"
+               "void ReprojectHistoryColor(const AccumulationPassCommonParams params, FFX_PARAMETER_INOUT AccumulationPassData data)\n")
+    for half in ("FfxFloat32x4(HistorySample16(params.fReprojectedHrUv, PreviousFrameUpscaleSize()))",
+                 "HistorySample(params.fReprojectedHrUv, PreviousFrameUpscaleSize())"):
+        patch_once(os.path.join(src, "upscalers/fsr3/include/gpu/fsr3upscaler/ffx_fsr3upscaler_reproject.h"),
+                   f"    const FfxFloat32x4 fReprojectedHistory = {half};\n",
+                   f"    FfxFloat32x4 fReprojectedHistory = {half};\n"
+                   "#if FFX_PS3_HISTORY_LOAD   /* fs3 (build_ffx_linux.py): at rest the history texel itself */\n"
+                   "    if (params.fMotionVector.x == 0.0f && params.fMotionVector.y == 0.0f &&\n"
+                   "        all(PreviousFrameUpscaleSize() == UpscaleSize()))\n"
+                   "        fReprojectedHistory = LoadHistory(params.iPxHrPos);\n"
+                   "#endif\n")
+    patch_once(os.path.join(src, "upscalers/fsr3/internal/ffx_fsr3upscaler_shaderblobs.cpp"),
+               "#include <ffx_fsr3upscaler_accumulate_pass_permutations.h>\n",
+               "#include <ffx_fsr3upscaler_accumulate_pass_permutations.h>\n"
+               "#include <ffx_fsr3upscaler_accumulate_h0_pass_permutations.h>        /* fs3: AMD's history reprojection */\n"
+               "#include <ffx_fsr3upscaler_accumulate_h0_pass_16bit_permutations.h>\n"
+               "#include <stdlib.h>\n"
+               "static int ffxl_histfix_off(void)   /* fs3: PS3RECOMP_FFX_HISTFIX=0 = AMD's reprojection at rest too */\n"
+               "{ static int v = -1; if (v < 0) { const char* e = getenv(\"PS3RECOMP_FFX_HISTFIX\"); v = e && *e == '0'; } return v; }\n")
+    patch_once(os.path.join(src, "upscalers/fsr3/internal/ffx_fsr3upscaler_shaderblobs.cpp"),
+               "    ffx_fsr3upscaler_accumulate_pass_PermutationKey key;\n\n    POPULATE_PERMUTATION_KEY(permutationOptions, key);\n",
+               "    ffx_fsr3upscaler_accumulate_pass_PermutationKey key;\n\n    POPULATE_PERMUTATION_KEY(permutationOptions, key);\n"
+               "    if (ffxl_histfix_off()) {   /* fs3: the same permutation, built with FFX_PS3_HISTORY_LOAD=0 */\n"
+               "        if (is16bit) {\n"
+               "            const int32_t tableIndex = g_ffx_fsr3upscaler_accumulate_h0_pass_16bit_IndirectionTable[key.index];\n"
+               "            return POPULATE_SHADER_BLOB_FFX(g_ffx_fsr3upscaler_accumulate_h0_pass_16bit_PermutationInfo, tableIndex);\n"
+               "        }\n"
+               "        const int32_t tableIndex = g_ffx_fsr3upscaler_accumulate_h0_pass_IndirectionTable[key.index];\n"
+               "        return POPULATE_SHADER_BLOB_FFX(g_ffx_fsr3upscaler_accumulate_h0_pass_PermutationInfo, tableIndex);\n"
+               "    }\n")
     # (fx2) PS3RECOMP_FFX_FP16=0: the backend reports no fp16, so the passes take the FP32 permutations (a comparison
     # switch; the default is AMD's own choice: FP16 wherever the GPU has shaderFloat16)
     patch_once(os.path.join(src, "backend/vk/ffx_vk.cpp"),
@@ -195,8 +237,9 @@ FLAVOURS = {"f32": ["-DFFX_HALF=0", "-DFFX_HLSL_SM=60"], "f16": ["-DFFX_HALF=1",
 
 def compile_one(job):
     tool, kind, src, pass_name, idx, flav, spv, spv_env = job
-    shader = os.path.join(src, "upscalers/fsr3/internal/shaders", f"ffx_fsr3upscaler_{pass_name}_pass.hlsl")
-    defs = ["-DFFX_GPU=1", "-DFFX_HLSL=1", *FLAVOURS[flav]]
+    pfile, pdefs = PASS_FILE.get(pass_name, (pass_name, []))
+    shader = os.path.join(src, "upscalers/fsr3/internal/shaders", f"ffx_fsr3upscaler_{pfile}_pass.hlsl")
+    defs = ["-DFFX_GPU=1", "-DFFX_HLSL=1", *FLAVOURS[flav], *pdefs]
     defs += [f"-D{o}={(idx >> b) & 1}" for b, o in enumerate(OPTIONS)] + EXTRA_DEFS
     incs = ["-I" + os.path.join(src, "upscalers/fsr3/include/gpu"), "-I" + os.path.join(src, "api/internal/gpu")]
     if kind == "dxc":
