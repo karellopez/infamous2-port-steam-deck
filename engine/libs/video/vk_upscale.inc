@@ -469,7 +469,9 @@ static void vk_fgc_finish(void)
     vk_barrier_all();
     const u32 keep = s_up.cdepth;
     s_up.cdepth = dep;                                /* vk_up_motion reads the composite's depth there (no split: unused) */
+    vk_gprof_stamp(GP_BGAP, s->w, s->h);
     vk_up_motion(s);
+    vk_gprof_stamp(GP_BPASS, 10024u, s->h);           /* "bpass 10024x<h>": the vectors pass made for frame generation alone */
     s_up.cdepth = keep;
     vk_fsr_cam cam;
     vk_fsr_cam_make(&cam, s->w, s->h);
