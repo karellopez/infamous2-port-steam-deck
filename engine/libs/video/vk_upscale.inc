@@ -526,10 +526,26 @@ static void vk_up_finish(void)
         vk_fsr_cam cam;
         vk_fsr_cam_make(&cam, s->w, s->h);
         /* [up] AMD FSR 3.1 / 4 through AMD's FSR API (vk_ffxup.cpp) first: the same inputs and jitter convention
-         * as FSR 2 (it is FSR 2's successor), into a window-size storage image; FSR 2.2.1 below when it cannot run */
+         * as FSR 2 (it is FSR 2's successor), into a window-size storage image; FSR 2.2.1 below when it cannot run.
+         * (fx2) Only when the Upscaler row asks for an AMD one (vk_postfx_temporal_fsr: FSR 3.1 / AMD's newest; the
+         * old "fsr3" value and Auto as before: Windows AMD's, Linux FSR 2.2); "FSR 2.2" runs the port's own. */
         const VkImage mvi = vk_postfx_motion_image();
         vk_fsr_probe(s, z, mvi, &cam);   /* (fx1) PS3RECOMP_FSR_PROBE: a check, off by default */
-        if (vk_ffxup_ready() && z && z->zv.view && z->w == s->w && z->h == s->h && mvi) {
+        const int tf = vk_postfx_temporal_fsr();
+        const int amd = tf != VK_UP_TFSR_22;
+        if (amd) vk_ffxup_want(tf == VK_UP_TFSR_31 ? 3 : 0);
+        { static int said = -1;   /* (fx2) an AMD choice that cannot run: FSR 2.2, and why, once a choice */
+          if (amd && !vk_ffxup_ready()) {
+              if (said != tf) { said = tf;
+                  VK_LOG("[up] %s was picked, but %s: FSR 2.2 runs instead\n", tf == VK_UP_TFSR_31 ? "AMD FSR 3.1" : "AMD FSR (3.1 / 4)",
+                         vk_ffxup_why()); }
+          } else said = -1; }
+        const int try_amd = amd && vk_ffxup_ready() && z && z->zv.view && z->w == s->w && z->h == s->h && mvi;
+        { static int last;   /* (fx2) 2 AMD, 3 FSR 2.2: a switch between them starts the other's history afresh */
+          const int intend = try_amd ? 2 : 3;
+          if (last && intend != last) cam.reset = 1;
+          last = intend; }
+        if (try_amd) {
             static vk_image fx_out;
             if (fx_out.img && (fx_out.w != d->w || fx_out.h != d->h)) vk_destroy_image(&fx_out);
             if (!fx_out.img) {
@@ -586,10 +602,17 @@ static void vk_up_finish(void)
           const char* why = !(want == 1 || want == 2) || p > 0 ? ""
                           : !s_cam.view || !s_cam.n_prev ? " (the temporal upscaler waits: no camera or motion vectors yet)"
                           : " (the temporal upscaler could not run: no scene depth of the drawing size)";
-          VK_LOG("[up] upscaler now: %s, %ux%u -> %ux%u%s\n",
-                 p == 1 ? "DLSS (temporal)" : p == 2 ? "AMD FSR 3.1 / 4 (temporal)" : p == 3 ? "FSR 2.2 (temporal)"
+          /* (fx2) AMD's provider by its version ("AMD FSR 3.1.6"); FSR 2.2 standing in for an AMD choice says so */
+          char amdn[64];
+          snprintf(amdn, sizeof amdn, "AMD FSR %s (temporal)", vk_ffxup_version() ? vk_ffxup_version() : "3.1 / 4");
+          const int amd_wanted = want == 1 && !vk_dlss_active() && vk_postfx_temporal_fsr() != VK_UP_TFSR_22;
+          char inst[260] = "";
+          if (p == 3 && amd_wanted)
+              snprintf(inst, sizeof inst, " (in place of AMD's FSR: %s)", vk_ffxup_why() ? vk_ffxup_why() : "it could not run this frame");
+          VK_LOG("[up] upscaler now: %s, %ux%u -> %ux%u%s%s\n",
+                 p == 1 ? "DLSS (temporal)" : p == 2 ? amdn : p == 3 ? "FSR 2.2 (temporal)"
                  : p == 0 ? "FSR 1 (spatial: the post chain, the Scaling filter row)" : "a linear stretch (no post chain)",
-                 s->w, s->h, d->w, d->h, why);
+                 s->w, s->h, d->w, d->h, why, inst);
       } }
     if (chain) {
         VkImageCopy c;

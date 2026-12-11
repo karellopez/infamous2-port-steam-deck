@@ -14298,16 +14298,29 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     u32 n_ffx_at = ndext, n_ffx = 0;
     VkPhysicalDeviceShaderFloat16Int8Features ffx_f16 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
     VkPhysicalDeviceSubgroupSizeControlFeaturesEXT ffx_ssc = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT };
+    /* (fx2) the Linux build's passes (tools/ffx_linux, DXC): the FP16 ones also use 16-bit integers (shaderInt16, a core
+     * feature: set in `want` below), the two pyramid passes compute derivative groups (DXC's quad operations in a compute
+     * shader: VK_KHR_compute_shader_derivatives, computeDerivativeGroupLinear) */
+    VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR ffx_csd = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
+    int ffx_i16 = 0, ffx_gpu16 = 0;
     void* ffx_head = NULL; void** ffx_tail = NULL;   /* the features chain, put first in dci.pNext */
     if (vk_ffxup_wanted() && props2) {
         PFN_vkGetPhysicalDeviceFeatures2 gf2 = (PFN_vkGetPhysicalDeviceFeatures2)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2");
         if (!gf2) gf2 = (PFN_vkGetPhysicalDeviceFeatures2)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2KHR");
+        VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR hcsd = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
         VkPhysicalDeviceShaderFloat16Int8Features hf16 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
-        VkPhysicalDeviceSubgroupSizeControlFeaturesEXT hssc = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT, .pNext = &hf16 };
-        VkPhysicalDeviceFeatures2 hf2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &hssc };
+        VkPhysicalDeviceSubgroupSizeControlFeaturesEXT hssc = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT };
+        VkPhysicalDeviceFeatures2 hf2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
         const int has16 = vk_has_device_extension(s_vk.phys, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
         const int hasss = vk_has_device_extension(s_vk.phys, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
-        if (gf2 && (has16 || hasss)) gf2(s_vk.phys, &hf2);
+        const int hascsd = vk_has_device_extension(s_vk.phys, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
+        /* only the structures of extensions the device has */
+        if (hascsd) { hcsd.pNext = hf2.pNext; hf2.pNext = &hcsd; }
+        if (has16)  { hf16.pNext = hf2.pNext; hf2.pNext = &hf16; }
+        if (hasss)  { hssc.pNext = hf2.pNext; hf2.pNext = &hssc; }
+        if (gf2) gf2(s_vk.phys, &hf2);
+        ffx_gpu16 = has16 && hf16.shaderFloat16;
+        ffx_i16 = gf2 && hf2.features.shaderInt16;   /* set in `want` with the core features below */
         if (has16 && hf16.shaderFloat16 && ndext < 40u) {
             dev_exts[ndext++] = VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME; n_ffx++;
             ffx_f16.shaderFloat16 = VK_TRUE;
@@ -14320,8 +14333,15 @@ static int vk_init_all(u32 width, u32 height, const char* title)
             if (ffx_tail) *ffx_tail = &ffx_ssc; else ffx_head = &ffx_ssc;
             ffx_tail = &ffx_ssc.pNext;
         }
-        VK_LOG("[fsr3] device features for AMD's FSR shaders: fp16 %s, subgroup size control %s\n",
-               ffx_f16.shaderFloat16 ? "on" : "no", ffx_ssc.subgroupSizeControl ? "on" : "no");
+        if (hascsd && hcsd.computeDerivativeGroupLinear && ndext < 40u) {
+            dev_exts[ndext++] = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME; n_ffx++;
+            ffx_csd.computeDerivativeGroupLinear = VK_TRUE;
+            if (ffx_tail) *ffx_tail = &ffx_csd; else ffx_head = &ffx_csd;
+            ffx_tail = &ffx_csd.pNext;
+        }
+        VK_LOG("[fsr3] device features for AMD's FSR shaders: fp16 %s, int16 %s, subgroup size control %s, compute derivatives %s\n",
+               ffx_f16.shaderFloat16 ? "on" : "no", ffx_i16 ? "on" : "no", ffx_ssc.subgroupSizeControl ? "on" : "no",
+               ffx_csd.computeDerivativeGroupLinear ? "on" : "no");
     }
     /* (input064) PS3_INPUT_PROBE only: present ids + present wait (when a frame is shown).
      * Here, not last: the fallbacks below drop the last extension. */
@@ -14424,6 +14444,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
      * behind a feature, enabled only when the device reports it. */
     VkPhysicalDeviceFeatures have, want;
     memset(&want, 0, sizeof want);
+    if (ffx_i16) want.shaderInt16 = VK_TRUE;   /* (fx2) AMD's FSR FP16 passes (above); only when FSR may run */
     pvkGetPhysicalDeviceFeatures(s_vk.phys, &have);
     want.textureCompressionBC = have.textureCompressionBC;
     /* User clip planes (rsx_vp_apply_user_clip) write ClipDistance. */
@@ -14515,7 +14536,8 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         dr_ = vk_create_device_with(&dci, sbl);
     }
     if (dr_ != VK_SUCCESS && n_ffx) {            /* [up] never fail over FSR's shader features */
-        VK_LOG("[fsr3] the device would not take fp16 / subgroup size control (%d): off\n", (int)dr_);
+        VK_LOG("[fsr3] the device would not take fp16 / subgroup size control / compute derivatives (%d): off\n", (int)dr_);
+        ffx_f16.shaderFloat16 = VK_FALSE; ffx_csd.computeDerivativeGroupLinear = VK_FALSE;   /* (fx2) vk_ffxup_init's feats */
         memmove(dev_exts + n_ffx_at, dev_exts + n_ffx_at + n_ffx, (ndext - n_ffx_at - n_ffx) * sizeof dev_exts[0]);
         ndext -= n_ffx; n_ffx = 0;
         if (s_w32.shared) s_w32.on = 0;           /* (gp2) the wave size went with FSR's extension */
@@ -14560,7 +14582,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     }
     VK_CHECK(dr_, "vkCreateDevice");
     if (n_dlss) vk_dlss_init(s_vk.instance, s_vk.phys, s_vk.device, pvkGetInstanceProcAddr, pvkGetDeviceProcAddr);   /* [up] */
-    if (vk_ffxup_wanted()) vk_ffxup_init(s_vk.phys, s_vk.device, pvkGetDeviceProcAddr);   /* [up] AMD FSR 3.1 / 4 */
+    if (vk_ffxup_wanted())   /* [up] AMD FSR 3.1 / 4; (fx2) with what the device got for its passes */
+        vk_ffxup_init(s_vk.phys, s_vk.device, pvkGetDeviceProcAddr,
+                      (ffx_f16.shaderFloat16 ? VK_FFXUP_F16 : 0u) | (want.shaderInt16 ? VK_FFXUP_I16 : 0u) |
+                      (ffx_csd.computeDerivativeGroupLinear ? VK_FFXUP_DERIV : 0u) | (ffx_gpu16 ? VK_FFXUP_GPU_F16 : 0u));
     { VkPhysicalDeviceProperties dp;   /* [up] the version the device may use */
       pvkGetPhysicalDeviceProperties(s_vk.phys, &dp);
       const u32 dv = VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(dp.apiVersion), VK_API_VERSION_MINOR(dp.apiVersion), 0);

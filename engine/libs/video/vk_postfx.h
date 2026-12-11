@@ -157,9 +157,15 @@ int   vk_postfx_motion(VkCommandBuffer cmd, VkImageView depth, VkImage color, Vk
 /* [up] FSR 2.2.1 (vk_fsr2.inc): colour, depth and vectors at rw x rh (views, GENERAL) up to
  * dw x dh. cam = (near, far, tan half-angle x, tan half-angle y, jitter x, jitter y in
  * render pixels). 1 with *out (RGBA8, GENERAL) on success, 0 when it cannot run. */
-int   vk_postfx_upscaler(void);   /* [up] the upscaler in use: 0 FSR 1, 1 FSR 2, 2 DLSS (Auto resolved) */
-int   vk_postfx_upscaler_setting(void);   /* [up] PS3RECOMP_UPSCALER as chosen: 0 FSR 1, 1 FSR 2, 2 DLSS, 3 Auto */
-void  vk_postfx_set_upscaler(int u);   /* [live] the setting (0..3), while the game runs */
+int   vk_postfx_upscaler(void);   /* [up] the upscaler in use: 0 FSR 1, 1 a temporal FSR, 2 DLSS (Auto resolved) */
+/* [up] PS3RECOMP_UPSCALER as chosen: 0 FSR 1, 1 the temporal FSR (the old "fsr3": the platform's default), 2 DLSS, 3 Auto;
+ * (fx2) 4 FSR 2.2 (fsr22), 5 AMD FSR 3.1 (fsr31), 6 AMD's newest: FSR 4 where offered (fsr4) */
+enum { VK_UP_SET_FSR1 = 0, VK_UP_SET_TEMPORAL = 1, VK_UP_SET_DLSS = 2, VK_UP_SET_AUTO = 3,
+       VK_UP_SET_FSR22 = 4, VK_UP_SET_FSR31 = 5, VK_UP_SET_FSR4 = 6, VK_UP_SET_LAST = 6 };
+int   vk_postfx_upscaler_setting(void);
+void  vk_postfx_set_upscaler(int u);   /* [live] the setting (VK_UP_SET_*), while the game runs */
+enum { VK_UP_TFSR_22 = 0, VK_UP_TFSR_31 = 1, VK_UP_TFSR_NEWEST = 2 };
+int   vk_postfx_temporal_fsr(void);    /* (fx2) the temporal FSR the setting asks for (VK_UP_TFSR_*) */
 int   vk_postfx_set_named(const char* name, const char* value);   /* [live] parse + store one setting; 0 = taken */
 VkImage vk_postfx_motion_image(void);   /* [up] vk_motion.inc: the RG16F vectors image */
 /* [up] the temporal upscalers' reactive mask (vk_fsr2.inc) at rw x rh, R8 in GENERAL: characters from the

@@ -986,6 +986,32 @@ fi
 # without glslang the build still succeeds, but the game draws nothing (no guest programs): stop here instead
 [ -f "$deps/glslang-install-linux/lib/cmake/glslang/glslang-config.cmake" ] \
     || fail "glslang is not where the build looks for it ($deps/glslang-install-linux/lib/cmake/glslang); see $deps/glslang-build.log"
+# (fx2, 2026-12-11) AMD FSR 3.1 for Linux (F2 > Graphics > Upscaler "FSR 3.1"): the engine's build makes libffx_fsr3_vk.so
+# beside the game (engine/CMakeLists.txt) from the files of AMD's FSR SDK 2.4.0 it needs (MIT, 72 files / 1.4 MB of the
+# release's source at its commit, each checked by its SHA-256: tools/ffx_linux/sdk_files.txt), with Microsoft's DXC, the
+# shader compiler AMD builds its passes with (the official Linux release, SHA-256 checked; it needs glibc 2.38: on an older
+# system the passes go through glslang if this PC has glslangValidator, else FSR 3.1 is not built). None of this can stop
+# setup: without it the game is built as before and its "FSR 3.1" runs FSR 2.2.
+dxcver=1.10.2611; dxctgz=linux_dxc_2026_11_25.x86_x64.tar.gz
+dxcsha=71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005
+if "$venv/bin/python" -I "$root/tools/ffx_linux/fetch_sdk.py" --dest "$deps/fidelityfx-sdk-2.4.0"; then
+    if [ ! -x "$deps/dxc-$dxcver/bin/dxc" ]; then
+        echo "  downloading DXC $dxcver (Microsoft's shader compiler, for AMD FSR 3.1)"
+        if curl -fL -sS --retry 2 --connect-timeout 30 -A "inFAMOUS2-port-setup" -o "$dl/$dxctgz.part" \
+               "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v$dxcver/$dxctgz" \
+           && [ "$(sha256sum "$dl/$dxctgz.part" | cut -c1-64)" = "$dxcsha" ]; then
+            mv -f "$dl/$dxctgz.part" "$dl/$dxctgz"
+            rm -rf "$deps/dxc-$dxcver" && mkdir -p "$deps/dxc-$dxcver" && tar -xzf "$dl/$dxctgz" -C "$deps/dxc-$dxcver" \
+                || { rm -rf "$deps/dxc-$dxcver"; echo "  note: DXC could not be unpacked: FSR 3.1's passes go through glslang if this PC has it"; }
+        else
+            rm -f "$dl/$dxctgz.part"
+            echo "  note: DXC could not be downloaded (or had the wrong SHA-256): FSR 3.1's passes go through glslang if this PC has it"
+        fi
+    fi
+    [ -x "$deps/dxc-$dxcver/bin/dxc" ] && echo "  DXC $dxcver: $deps/dxc-$dxcver (licences: LICENSE-MS.txt, LICENSE-LLVM.txt)"
+else
+    echo "  note: AMD FSR 3.1 will not be built (its source could not be had): the Upscaler row's FSR 3.1 runs FSR 2.2"
+fi
 echo "  deps ready"
 
 # ------------------------------------------------------------------------------------------------

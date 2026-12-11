@@ -1542,7 +1542,9 @@ static const char* const kUp[] = { "fsr", "cas", "bilinear" };   /* VK_POSTFX_UP
 /* [up] PS3RECOMP_UPSCALE_MODE (vk_postfx.c): the share of the window's height the game is drawn at */
 static const char* const kUpMode[] = { "off", "100", "ultra", "quality", "balanced", "performance" };   /* [dlaa] "100": older builds read it too */
 /* [up] PS3RECOMP_UPSCALER (vk_postfx_upscaler) */
-static const char* const kUpTech[] = { "auto", "fsr1", "fsr3", "dlss" };   /* menu index i = setting (i + 3) % 4 */
+/* (fx2) indexed by the setting (vk_postfx.h VK_UP_SET_*: 0 FSR 1, 1 the old temporal value, 2 DLSS, 3 Auto, 4 FSR 2.2,
+ * 5 FSR 3.1, 6 AMD's newest); the row lists Auto / FSR 1 / FSR 2.2 / FSR 3.1 [/ FSR 4] / DLSS (vk_overlay_menu.inc) */
+static const char* const kUpTech[] = { "fsr1", "fsr3", "dlss", "auto", "fsr22", "fsr31", "fsr4" };
 /* (dofov) PS3RECOMP_DOF (rsx_draw_engine.c): the game's depth of field */
 static const char* const kDof[] = { "1", "play", "0" };
 /* (dofov) PS3_FOV: the field of view, percent of the game's own (the title's cheats.cpp; 100 = the game's) */
@@ -1564,7 +1566,7 @@ struct Ui {
     bool capture;               // PS3RECOMP_VK_CAPTURE_FRIENDLY (GitHub #51)
     int aa, scale, aniso, upscale; float sharpen;
     int upmode;               /* [up] index in kUpMode */
-    int uptech;               /* [up] index in kUpTech */
+    int uptech;               /* [up] the setting chosen (VK_UP_SET_*, the index in kUpTech) */
     int dof;                  /* (dofov) the game's depth of field: index in kDof (rsx_draw_engine.c ENG_DOF_BLEND_FP) */
     bool edge_blur;           /* the game's own edge blur (the same pass) */
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
@@ -1608,7 +1610,7 @@ static void ui_load(void)
     s_ui.upscale = vk_postfx_upscale();
     { const int p = vk_postfx_upscale_mode();   /* [up] */
       s_ui.upmode = !p ? 0 : p >= 100 ? 1 : p >= 77 ? 2 : p >= 67 ? 3 : p >= 59 ? 4 : 5; }
-    s_ui.uptech = (vk_postfx_upscaler_setting() + 1) % 4;   /* [up] setting 3 (Auto) = row 0 */
+    s_ui.uptech = vk_postfx_upscaler_setting();   /* [up] (fx2) the setting itself; the row maps it to its line */
     { const char* e = getenv(kVar[V_DOF]);   /* (dofov) 1/unset on, play = off in gameplay, 0 off */
       s_ui.dof = !e || !*e ? 0 : !strcmp(e, "0") ? 2 : (!strcmp(e, "play") || !strcmp(e, "gameplay") || !strcmp(e, "2")) ? 1 : 0; }
     { const char* e = getenv(kVar[V_FOV]);   /* (dofov) */

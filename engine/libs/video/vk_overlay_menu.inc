@@ -654,6 +654,16 @@ static void row_preset(Rows& R)
 }
 
 static void row_hdtex(Rows& R);
+/* (fx2) the upscaler that ran at the last composite (vk_postfx_up_ran), by name: AMD's FSR with its version */
+static std::string up_ran_name(int ran)
+{
+    const char* fv = vk_ffxup_version();
+    return ran == 1 ? std::string(vk_postfx_upscale_mode() >= 100 ? "DLAA (DLSS at 100%)" : "DLSS")
+         : ran == 2 ? std::string("AMD FSR ") + (fv ? fv : "3.1") + " (temporal)"
+         : ran == 3 ? std::string("FSR 2.2 (temporal)")
+         : ran == 0 ? std::string("FSR 1 (spatial)")
+         : ran == -1 ? std::string("a plain stretch") : std::string("nothing yet");
+}
 static void page_graphics(Rows& R)
 {
     row_preset(R);   /* [preset] */
@@ -686,11 +696,11 @@ static void page_graphics(Rows& R)
                             vs({ "Off", "Native (100%)", "Ultra Quality (77%)", "Quality (67%)", "Balanced (59%)", "Performance (50%)" }), s_ui.upmode,
                             [](int i) { s_ui.upmode = i; apply_setting(V_UPSCALE_MODE, kUpMode[i]); });
       const bool full = vk_postfx_upscale_mode() >= 100;   /* [dlaa] GitHub #147 */
-      const bool dlaa = full && vk_postfx_split() && vk_postfx_up_ran() == 1;
       std::string st;
       if (!up_on) st = "Off now: drawn at the Internal resolution, no upscaler.";
       else if (!up_ow) st = sfmt("Now: drawn at %ux%u and enlarged by the Scaling filter (a wide picture without the split, PS3RECOMP_UP_WIDE_SPLIT=0).", up_dw, up_dh);
-      else st = sfmt("Now: drawn at %ux%u, shown as %ux%u%s%s.", up_dw, up_dh, up_ow, up_oh, up_fit.c_str(), dlaa ? " (DLAA: DLSS at 100%)" : "");
+      else st = sfmt("Now: drawn at %ux%u, shown as %ux%u%s by %s.", up_dw, up_dh, up_ow, up_oh, up_fit.c_str(),
+                     up_ran_name(vk_postfx_up_ran()).c_str());   /* (fx2) the upscaler really in use */
       r.d(std::string(up_bywin
             ? "Draws the game at a share of the window's height (PS3RECOMP_UPSCALE_BASE=window) and enlarges it to the window with the Upscaler below. "
             : "Draws the game at a share of the Internal resolution above and enlarges it back with the Upscaler below "
@@ -702,40 +712,72 @@ static void page_graphics(Rows& R)
            + (vk_postfx_split() && !full ? up_fps_note() : std::string())
            + (ps3_setting_applier(kVar[V_UPSCALE_MODE]) ? "" : " A restart is needed to see a change.")); }
     /* [up] PS3RECOMP_UPSCALER: Auto (default) / FSR 1 / the temporal FSR / DLSS (vk_upscale.inc, vk_ffxup.cpp + vk_fsr2.inc, vk_dlss.cpp);
-     * (ui1) each named by what it is and what runs */
-    { /* the temporal FSR in use: AMD's provider name once it ran ("FSR 3.1.6", "FSR 4.1.2"), else the port's FSR 2.2 */
-      const char* fv = vk_ffxup_version();
-      const std::string fsr = fv ? std::string("AMD ") + fv : vk_ffxup_ready() ? std::string("AMD FSR 3.1") : std::string("FSR 2.2");
+     * (ui1) each named by what it is and what runs.
+     * (fx2, 2026-12-11) the temporal FSRs by name: FSR 2.2 (the port's own, vk_fsr2.inc), FSR 3.1 (AMD's, through the FSR
+     * API: on Linux the library the build makes from AMD's source, on Windows AMD's DLLs), and FSR 4 where AMD's Windows DLL
+     * offers it for this graphics card. s_ui.uptech holds the setting (VK_UP_SET_*); the old "fsr3" value (the Steam Deck
+     * Quality preset's) shows as the one it runs: FSR 2.2 on Linux, AMD's newest on Windows. */
+    { const bool amd_here = vk_ffxup_ready() != 0;
+      const bool fsr4_here = amd_here && vk_ffxup_has(4) != 0;
       const bool dl_here = vk_dlss_ready() != 0;
-      MRow& r = mrow_choice(R, "uptech", "Upscaler",
-                            std::vector<std::string>{ "Auto", "FSR 1 (spatial: one frame)", fsr + " (temporal: uses earlier frames)",
-                                 dl_here ? std::string("DLSS (NVIDIA RTX)") : std::string("DLSS (not on this graphics card)") },
-                            s_ui.uptech, [](int i) { s_ui.uptech = i; apply_setting(V_UPSCALER, kUpTech[i]); });
-      const int set = vk_postfx_upscaler_setting();       /* 0 FSR 1, 1 temporal FSR, 2 DLSS, 3 Auto */
+      const char* amd_why = vk_ffxup_why();
+      std::vector<int> code = { VK_UP_SET_AUTO, VK_UP_SET_FSR1, VK_UP_SET_FSR22, VK_UP_SET_FSR31 };
+      std::vector<std::string> lab = { "Auto", "FSR 1 (spatial: one frame)", "FSR 2.2 (temporal)",
+                                       amd_here ? "FSR 3.1 (temporal, AMD's)" : "FSR 3.1 (not available here)" };
+      if (fsr4_here) { code.push_back(VK_UP_SET_FSR4); lab.push_back("FSR 4 (AMD's machine-learned)"); }
+      code.push_back(VK_UP_SET_DLSS); lab.push_back(dl_here ? "DLSS (NVIDIA RTX)" : "DLSS (not on this graphics card)");
+      /* the row the setting shows as */
+      int shown = s_ui.uptech;
+#ifdef _WIN32
+      if (shown == VK_UP_SET_TEMPORAL) shown = !amd_here ? VK_UP_SET_FSR22 : fsr4_here ? VK_UP_SET_FSR4 : VK_UP_SET_FSR31;
+#else
+      if (shown == VK_UP_SET_TEMPORAL) { const char* lx = getenv("PS3RECOMP_FFX_LINUX"); shown = lx && *lx == '1' ? VK_UP_SET_FSR31 : VK_UP_SET_FSR22; }
+#endif
+      if (shown == VK_UP_SET_FSR4 && !fsr4_here) shown = VK_UP_SET_FSR31;   /* AMD's newest here is 3.1 */
+      int cur = 0;
+      for (size_t i = 0; i < code.size(); i++) if (code[i] == shown) cur = (int)i;
+      MRow& r = mrow_choice(R, "uptech", "Upscaler", lab, cur,
+                            [code](int i) { if (i < 0 || i >= (int)code.size()) return;
+                                            s_ui.uptech = code[i]; apply_setting(V_UPSCALER, kUpTech[code[i]]); });
+      const int set = vk_postfx_upscaler_setting();       /* VK_UP_SET_*: what runs now (the live value) */
+      const int tf = vk_postfx_temporal_fsr();
+      const bool amd_set = ((set == VK_UP_SET_AUTO && !dl_here) || set == VK_UP_SET_TEMPORAL || set >= VK_UP_SET_FSR22) && tf != VK_UP_TFSR_22;
       const int ran = vk_postfx_up_ran();
       const char* rs_ = ps3_setting_applier(kVar[V_UPSCALER]) ? "" : " A restart is needed to see a change.";   /* [live] */
-      const std::string ran_s = ran == 1 ? std::string(vk_postfx_upscale_mode() >= 100 ? "DLAA (DLSS at 100%)" : "DLSS")
-                              : ran == 2 || ran == 3 ? fsr + " (temporal)" : ran == 0 ? std::string("FSR 1 (spatial)")
-                              : ran == -1 ? std::string("a plain stretch") : std::string("nothing yet");
+      const std::string ran_s = up_ran_name(ran);
       const bool same = up_dw == up_ow && up_dh == up_oh;
       std::string st;
       if (!up_on) st = "Idle: Upscaler quality is Off, so no upscaler runs. Pick a Upscaler quality level to use it.";
       else if (!vk_postfx_split()) st = "Idle: a wide picture without the split (PS3RECOMP_UP_WIDE_SPLIT=0) is enlarged by the Scaling filter, not by this row.";
       else {
-          if (set == 2 && !dl_here) st = "DLSS is not available on this graphics card (it needs an NVIDIA RTX card and a recent driver): FSR 1 runs instead. ";
-          else if (set == 3) st = std::string(dl_here ? "Auto: DLSS (NVIDIA RTX). " : "Auto: " + fsr + " (no DLSS on this graphics card). ");
+          if (set == VK_UP_SET_DLSS && !dl_here) st = "DLSS is not available on this graphics card (it needs an NVIDIA RTX card and a recent driver): FSR 1 runs instead. ";
+          else if (set == VK_UP_SET_AUTO) st = dl_here ? std::string("Auto: DLSS (NVIDIA RTX). ") : std::string("Auto: the temporal FSR (no DLSS on this graphics card). ");
+          if (amd_set && !amd_here) st += std::string("AMD's FSR cannot run here (") + (amd_why ? amd_why : "?") + "): FSR 2.2 runs instead. ";
           st += "Now running: " + ran_s;
-          if ((set == 1 || set == 3) && ran == 0) st += " until the temporal upscaler has the camera (the first frames after a start or a load)";
+          if (vk_postfx_upscaler() == 1 && ran == 0) st += " until the temporal upscaler has the camera (the first frames after a start or a load)";
           st += sfmt(", %ux%u -> %ux%u.", up_dw, up_dh, up_ow, up_oh);
-          if (ran == 0 && same) st += " FSR 1 has nothing to enlarge at this size (the same picture as Off): pick " + fsr + " to smooth edges.";
+          if (ran == 0 && same) st += " FSR 1 has nothing to enlarge at this size (the same picture as Off): pick FSR 2.2 or FSR 3.1 to smooth edges.";
       }
       if (!*rs_) st = "Instant. " + st; else st += rs_;
-      r.d("How the smaller picture is enlarged. FSR 1: spatial, from the one frame (AMD FidelityFX Super Resolution 1: an edge-aware "
-          "enlarge and sharpen); steady, any graphics card, the cheapest. " + fsr + ": temporal, it combines earlier frames with the "
-          "camera's motion: finer detail and smoother edges while the view is still, but the game has no motion data for people and "
-          "effects, so those can look rougher or trail a little while they move. DLSS: NVIDIA's temporal one (NVIDIA RTX cards only). "
-          "Auto (default): DLSS on NVIDIA RTX, else " + fsr + ". None of them adds fps when the CPU is the limit. Only used while "
-          "Upscaler quality is on.")
+      r.d(std::string("How the smaller picture is enlarged. FSR 1: spatial, from the one frame (AMD FidelityFX Super Resolution 1: an edge-aware "
+          "enlarge and sharpen); steady, any graphics card, the cheapest. FSR 2.2 and FSR 3.1: temporal, they combine earlier frames "
+          "with the camera's motion: finer detail and smoother edges while the view is still, but the game has no motion data for "
+          "people and effects, so those can look rougher or trail a little while they move. FSR 2.2 is the port's own (the Steam Deck "
+          "Quality preset's). FSR 3.1 is AMD's newer one (")
+          + (fsr4_here ? "AMD's files beside the game; FSR 4 is AMD's machine-learned one, on the AMD cards it lists" :
+#ifdef _WIN32
+             "AMD's files beside the game"
+#else
+             "built from AMD's source with the game"
+#endif
+             ) + "): steadier on still detail, but softer and it needs more graphics card time (on a Steam Deck about 15% fewer fps than "
+          "FSR 2.2). DLSS: NVIDIA's temporal one (NVIDIA RTX cards only). Auto (default): DLSS on NVIDIA RTX, else "
+#ifdef _WIN32
+          "AMD's FSR (FSR 2.2 without AMD's files)"
+#else
+          "FSR 2.2"
+#endif
+          ". None of them adds fps when the CPU is the limit. Only used while Upscaler quality is on.")
        .c(3).live(V_UPSCALER).off(s_ui.upmode == 0).st(st); }
     /* [aa] feat/aa: one choice for post AA + MSAA, and the thin-lines switch (vk_overlay_aa.inc) */
     { const int a = aa_choice_get();

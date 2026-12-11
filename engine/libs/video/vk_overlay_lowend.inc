@@ -179,11 +179,21 @@ static int deck_up_pct(const char* v)   /* PS3RECOMP_UPSCALE_MODE as vk_postfx.c
     const double d = atof(v);
     return d > 0.0 && d <= 1.0 ? (int)(d * 100.0 + 0.5) : (int)(d + 0.5);
 }
-static int deck_up_tech(const char* v)   /* PS3RECOMP_UPSCALER: 0 FSR 1, 1 temporal FSR, 2 DLSS, 3 Auto */
+static int deck_up_tech(const char* v)   /* PS3RECOMP_UPSCALER: 0 FSR 1, 1 FSR 2.2, 2 DLSS, 3 Auto, 5 AMD FSR 3.1, 6 AMD's newest */
 {
     if (!v || !*v || !strcmp(v, "auto") || !strcmp(v, "0")) return 3;
     if (!strcmp(v, "fsr1") || !strcmp(v, "fsr") || !strcmp(v, "1")) return 0;
-    if (!strcmp(v, "fsr3") || !strcmp(v, "fsr2") || !strcmp(v, "2")) return 1;
+    if (!strcmp(v, "fsr22") || !strcmp(v, "fsr2.2")) return 1;                 /* (fx2) FSR 2.2 by name */
+    if (!strcmp(v, "fsr31") || !strcmp(v, "fsr3.1")) return 5;                 /* (fx2) AMD FSR 3.1 */
+    if (!strcmp(v, "fsr4")) return 6;                                          /* (fx2) AMD's newest */
+    if (!strcmp(v, "fsr3") || !strcmp(v, "fsr2") || !strcmp(v, "2")) {        /* the old value: what it runs here (vk_postfx.c) */
+#ifdef _WIN32
+        return 6;
+#else
+        const char* lx = getenv("PS3RECOMP_FFX_LINUX");
+        return lx && *lx == '1' ? 5 : 1;                                       /* FSR 2.2, as Steam Deck Quality always had */
+#endif
+    }
     return 2;
 }
 static bool deck_same(const char* var, const char* a, const char* b)

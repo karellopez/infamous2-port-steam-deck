@@ -901,8 +901,11 @@ def step_module():
     os.makedirs(build, exist_ok=True)
     # the engine beside it: a prebuilt one (PORT_ENGINE_EXE) or the one step_engine built elsewhere
     src = os.path.dirname(os.path.abspath(os.environ["PORT_ENGINE_EXE"])) if os.environ.get("PORT_ENGINE_EXE") else engine_build_dir()
+    # (fx2) Linux: AMD's FSR 3.1 built by the engine's build (engine/CMakeLists.txt ps3recomp_ffx_linux) goes with it
+    # (named here, not in ENGINE_FILES: a name at the top of this file would change every lift's fingerprint)
+    engine_files = ENGINE_FILES + (() if IS_WIN else ("libffx_fsr3_vk.so", "amd_fidelityfx_LICENSE.md"))
     if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(build)):
-        for n in ENGINE_FILES:
+        for n in engine_files:
             f = os.path.join(src, n)
             if os.path.isfile(f):
                 d = os.path.join(build, n)
@@ -923,7 +926,7 @@ def step_module():
         # this file would change every lift's fingerprint.)
         if os.environ.get("PORT_ENGINE_EXE"):
             gone = []
-            for n in ENGINE_FILES + (("SDL2.dll",) if IS_WIN else ("libSDL2-2.0.so.0",)):
+            for n in engine_files + (("SDL2.dll",) if IS_WIN else ("libSDL2-2.0.so.0",)):
                 d = os.path.join(build, n)
                 if not os.path.isfile(os.path.join(src, n)) and os.path.isfile(d) and not os.path.islink(d):
                     try:

@@ -1,6 +1,7 @@
 /* [up] AMD FSR upscaling through AMD's FSR API (FidelityFX SDK 2.4.0, deps/fidelityfx-sdk-2.4.0), Vulkan.
  *
- * The temporal FSR choice ("FSR 3.1" in F2 > Graphics > Upscaler, PS3RECOMP_UPSCALER=fsr3). AMD's signed
+ * The AMD choices of F2 > Graphics > Upscaler ("FSR 3.1" = PS3RECOMP_UPSCALER=fsr31, "FSR 4" = fsr4; the old fsr3 and Auto on
+ * Windows = AMD's newest). AMD's signed
  * amd_fidelityfx_loader_vk.dll + amd_fidelityfx_upscaler_vk.dll (beside the exe; rebuild_win.py copies them,
  * licence: deps/fidelityfx-sdk-2.4.0/Kits/FidelityFX/docs/license.md) give the newest provider for this GPU:
  * FSR 3.1.6 on any GPU, FSR 4.1 (machine-learned) on the AMD cards that have it. Loaded at run time
@@ -19,10 +20,14 @@
  * AMD's Vulkan backend uses fp16 and wave64 shader variants whenever the GPU offers them, so the device is
  * made with shaderFloat16 and subgroupSizeControl on when FSR may run (vk_ffxup_device_features, the backend).
  *
- * Linux (fsr1, a test switch, default off): PS3RECOMP_FFX_LINUX=1 loads libffx_fsr3_vk.so from beside the exe with
- * dlopen -- AMD's FSR 3.1.6 upscaler (MIT source of FSR SDK 2.4.0) built for Linux by tools/ffx_linux/
- * build_ffx_linux.py, the same FSR API -- and the temporal choice runs it instead of FSR 2.2. No FSR 4 there (AMD
- * ships FSR 4 only inside its signed Windows DLLs). Off or without the .so: FSR 2.2 as before. */
+ * Linux (fsr1's test switch; fx2 2026-12-11: a real option): libffx_fsr3_vk.so beside the exe, loaded with dlopen --
+ * AMD's FSR 3.1.6 upscaler (MIT source of FSR SDK 2.4.0) built for Linux by tools/ffx_linux/build_ffx_linux.py
+ * (the normal build makes it: engine/CMakeLists.txt; its passes through Microsoft's DXC, FP32 + FP16 as AMD builds
+ * them), the same FSR API. The Upscaler row's "FSR 3.1" runs it; "FSR 2.2" and the old "fsr3" value (the Steam Deck
+ * Quality preset's) keep the port's FSR 2.2. No FSR 4 there (AMD ships FSR 4 only inside its signed Windows DLLs).
+ * Without the .so, switched off (PS3RECOMP_FFX=0 or PS3RECOMP_FFX_LINUX=0) or without the device features its passes
+ * need: FSR 2.2, with one log line saying why (vk_ffxup_why). PS3RECOMP_FFX_LINUX=1 (fsr1's switch) still makes the
+ * old "fsr3" value / Auto run FSR 3.1 (vk_postfx.c). */
 #define VK_NO_PROTOTYPES
 #include "vk_ffxup.h"
 #include <stdio.h>
@@ -79,6 +84,12 @@ static struct {
     unsigned rw, rh, dw, dh;
     unsigned n, nmsg;
     char version[64];
+    char why[200];          /* (fx2) why FSR 3.1 / 4 cannot run here (vk_ffxup_why) */
+    unsigned nver;          /* (fx2) the providers this GPU + library offer, newest first */
+    uint64_t ver_id[8];
+    char ver_name[8][32];
+    int want;               /* (fx2) 0 the newest, 3 FSR 3.x, 4 FSR 4.x (vk_ffxup_want) */
+    uint64_t ctx_over;      /* the override id the context was made with (0: none, the newest) */
 } F;
 
 static ffx_path_t s_dir[1024];
@@ -134,8 +145,10 @@ static unsigned long ffx_err(void) { return 0; }
 #define FFX_LIB_NAME "libffx_fsr3_vk.so"
 #endif
 
-/* Windows: AMD's DLLs beside the exe and not switched off (PS3RECOMP_FFX=0). Linux: PS3RECOMP_FFX_LINUX=1 (a test
- * switch, default off) and libffx_fsr3_vk.so beside the exe. Asked before the device is made. */
+/* Windows: AMD's DLLs beside the exe and not switched off (PS3RECOMP_FFX=0). Linux (fx2): libffx_fsr3_vk.so beside the
+ * exe and not switched off (PS3RECOMP_FFX=0 or PS3RECOMP_FFX_LINUX=0). Asked before the device is made: when 1 the
+ * device gets the features AMD's passes need (rsx_vulkan_backend.c) and the library is loaded after it; it runs only
+ * while an AMD choice is picked (vk_upscale.inc). */
 extern "C" int vk_ffxup_wanted(void)
 {
     static int w = -1;
@@ -146,16 +159,22 @@ extern "C" int vk_ffxup_wanted(void)
         if (!w && !(e && *e == '0'))
             FFX_LOG("amd_fidelityfx_loader_vk.dll / amd_fidelityfx_upscaler_vk.dll not beside the exe (%ls): FSR 3.1 off, FSR 2.2 instead\n",
                     ffx_exe_dir());
+        if (!w) snprintf(F.why, sizeof F.why, "%s", (e && *e == '0') ? "switched off (PS3RECOMP_FFX=0)"
+                                                                     : "AMD's FSR DLLs are not beside the game program");
 #else
+        /* (fx2) a real option: the library beside the exe is used unless switched off (PS3RECOMP_FFX=0, or fsr1's
+         * PS3RECOMP_FFX_LINUX=0) */
         const char* lx = getenv("PS3RECOMP_FFX_LINUX");
-        const int on = lx && *lx == '1' && !(e && *e == '0');
-        w = on && ffx_file(FFX_LIB_NAME);
-        if (on && !w)
-            FFX_LOG("PS3RECOMP_FFX_LINUX=1 but %s is not beside the exe (%s): FSR 3.1 off, FSR 2.2 instead\n",
-                    FFX_LIB_NAME, ffx_exe_dir());
-        else if (w)
-            FFX_LOG("PS3RECOMP_FFX_LINUX=1: AMD FSR 3.1 (%s, built from AMD's MIT source) will be tried for the temporal choice\n",
-                    FFX_LIB_NAME);
+        const int off = (e && *e == '0') || (lx && *lx == '0');
+        w = !off && ffx_file(FFX_LIB_NAME);
+        if (off)
+            snprintf(F.why, sizeof F.why, "switched off (%s=0)", (e && *e == '0') ? "PS3RECOMP_FFX" : "PS3RECOMP_FFX_LINUX");
+        else if (!w)
+            snprintf(F.why, sizeof F.why, "%s is not beside the game program (%s)", FFX_LIB_NAME, ffx_exe_dir());
+        if (w)
+            FFX_LOG("AMD FSR 3.1 (%s, built from AMD's MIT source) is here: the Upscaler row's FSR 3.1 runs it\n", FFX_LIB_NAME);
+        else
+            FFX_LOG("AMD FSR 3.1: %s; the Upscaler row's FSR 3.1 runs FSR 2.2 instead\n", F.why);
 #endif
     }
     return w;
@@ -168,7 +187,7 @@ static void ffx_msg(uint32_t type, const wchar_t* msg)
     fprintf(stderr, "[RSX vulkan] [fsr3] amd %s: %ls\n", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", msg);
 }
 
-extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDeviceProcAddr gdpa)
+extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, unsigned feats)
 {
     if (F.tried) return F.ok;
     F.tried = 1;
@@ -177,16 +196,49 @@ extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDevic
     ffx_path(p, sizeof p / sizeof p[0], FFX_LIB_NAME);
     F.dll = ffx_open(p);
 #if defined(_WIN32)
-    if (!F.dll) { FFX_LOG("could not load " FFX_PF " (error %lu)\n", p, ffx_err()); return 0; }
+    if (!F.dll) { snprintf(F.why, sizeof F.why, "the FSR DLL could not be loaded (error %lu)", ffx_err()); FFX_LOG("%s\n", F.why); return 0; }
 #else
-    if (!F.dll) { const char* de = dlerror(); FFX_LOG("could not load %s (%s)\n", p, de ? de : "?"); (void)ffx_err; return 0; }
+    if (!F.dll) { const char* de = dlerror(); snprintf(F.why, sizeof F.why, "%s could not be loaded (%s)", FFX_LIB_NAME, de ? de : "?");
+                  FFX_LOG("%s: FSR 2.2 instead\n", F.why); (void)ffx_err; return 0; }
 #endif
     F.create = (PfnFfxCreateContext)ffx_sym(F.dll, "ffxCreateContext");
     F.destroy = (PfnFfxDestroyContext)ffx_sym(F.dll, "ffxDestroyContext");
     F.query = (PfnFfxQuery)ffx_sym(F.dll, "ffxQuery");
     F.dispatch = (PfnFfxDispatch)ffx_sym(F.dll, "ffxDispatch");
     F.configure = (PfnFfxConfigure)ffx_sym(F.dll, "ffxConfigure");
-    if (!F.create || !F.destroy || !F.query || !F.dispatch) { FFX_LOG("the FSR library lacks the FSR API entry points\n"); return 0; }
+    if (!F.create || !F.destroy || !F.query || !F.dispatch) {
+        snprintf(F.why, sizeof F.why, "the FSR library lacks the FSR API entry points");
+        FFX_LOG("%s: FSR 2.2 instead\n", F.why); return 0;
+    }
+#if !defined(_WIN32)
+    /* (fx2) what this build of the library needs from the device (tools/ffx_linux: DXC's pyramid passes use compute
+     * derivative groups; its FP16 passes Float16 + Int16, picked by AMD's backend whenever the GPU has shaderFloat16) */
+    { typedef unsigned (*PfnFlags)(void);
+      typedef const char* (*PfnInfo)(void);
+      PfnFlags fl = (PfnFlags)ffx_sym(F.dll, "ffxLinuxBuildFlags");
+      PfnInfo in = (PfnInfo)ffx_sym(F.dll, "ffxLinuxBuildInfo");
+      const unsigned bf = fl ? fl() : 0u;   /* 1 FP16 passes, 2 needs compute derivatives (fsr1's glslang build: neither) */
+      FFX_LOG("library: %s; device: fp16 %s, int16 %s, compute derivatives %s\n", in ? in() : "(fsr1's build: glslang, FP32)",
+              (feats & VK_FFXUP_F16) ? "on" : (feats & VK_FFXUP_GPU_F16) ? "OFF" : "none", (feats & VK_FFXUP_I16) ? "on" : "off",
+              (feats & VK_FFXUP_DERIV) ? "on" : "off");
+      if ((bf & 2u) && !(feats & VK_FFXUP_DERIV)) {
+          snprintf(F.why, sizeof F.why, "the graphics driver has no compute shader derivatives (VK_KHR_compute_shader_derivatives), "
+                   "which this FSR 3.1 build needs");
+          FFX_LOG("%s: FSR 2.2 instead\n", F.why);
+          ffx_close(F.dll); F.dll = NULL; return 0;
+      }
+      if ((bf & 1u) && (feats & VK_FFXUP_GPU_F16) && !((feats & VK_FFXUP_F16) && (feats & VK_FFXUP_I16))) {
+          /* AMD's backend picks the FP16 passes from what the GPU offers, not from what the device has on */
+          setenv("PS3RECOMP_FFX_FP16", "0", 1);
+          FFX_LOG("fp16 / int16 not on for this device: its FP32 passes instead (PS3RECOMP_FFX_FP16=0)\n");
+      } else if (bf & 1u) {
+          const char* h = getenv("PS3RECOMP_FFX_FP16");   /* the library reads it (a comparison switch) */
+          FFX_LOG("passes: %s\n", (h && *h == '0') ? "FP32 (PS3RECOMP_FFX_FP16=0)"
+                                  : (feats & VK_FFXUP_GPU_F16) ? "FP16 where AMD has them (AMD's choice on this GPU)" : "FP32 (no fp16 here)");
+      } }
+#else
+    (void)feats;   /* AMD's own DLLs: their needs are AMD's (the device features above as before) */
+#endif
     F.phys = phys; F.dev = dev; F.gdpa = gdpa;
     /* the versions this GPU + driver + DLLs offer (newest first) */
     {
@@ -206,6 +258,9 @@ extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDevic
         for (uint64_t i = 0; r == FFX_API_RETURN_OK && i < count && i < 8; i++) {
             const size_t l = strlen(list);
             snprintf(list + l, sizeof list - l, "%s%s", i ? ", " : "", names[i] ? names[i] : "?");
+            F.ver_id[F.nver] = ids[i];   /* (fx2) for the menu's choices and the version wanted */
+            snprintf(F.ver_name[F.nver], sizeof F.ver_name[0], "%s", names[i] ? names[i] : "");
+            F.nver++;
         }
         FFX_LOG("AMD FSR API loaded; upscalers here: %s (query %u)\n", list[0] ? list : "none listed", (unsigned)r);
     }
@@ -215,6 +270,23 @@ extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDevic
 
 extern "C" const char* vk_ffxup_version(void) { return F.version[0] ? F.version : NULL; }
 extern "C" int vk_ffxup_ready(void) { return F.ok && !F.failed; }
+extern "C" const char* vk_ffxup_why(void)
+{
+    if (F.ok && !F.failed) return NULL;
+    return F.why[0] ? F.why : F.tried ? "AMD's FSR could not start" : "not loaded";
+}
+/* (fx2) the provider of a major version (3 / 4), as AMD names them ("3.1.6", "4.1.2"; some builds "FSR 3.1.6"), -1 = none */
+static int ffx_find(int major)
+{
+    for (unsigned i = 0; i < F.nver; i++) {
+        const char* n = F.ver_name[i];
+        while (*n && (*n < '0' || *n > '9')) n++;
+        if (*n && atoi(n) == major) return (int)i;
+    }
+    return -1;
+}
+extern "C" int vk_ffxup_has(int major) { return F.ok && ffx_find(major) >= 0; }
+extern "C" void vk_ffxup_want(int major) { F.want = major == 3 || major == 4 ? major : 0; }
 
 static FfxApiResource ffx_res(const vk_dlss_image* im, uint32_t usage)
 {
@@ -250,13 +322,21 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
     }
     static int linear = -1;
     if (linear < 0) { const char* e = getenv("PS3RECOMP_FFX_LINEAR"); linear = e && *e == '1'; }
-    if (!F.ctx || F.rw != color->w || F.rh != color->h || F.dw != out->w || F.dh != out->h) {
+    /* (fx2) the provider wanted: FSR 3.x / 4.x by override when offered (the newest is the API's own pick) */
+    const int vi = F.want ? ffx_find(F.want) : -1;
+    const uint64_t over = vi > 0 ? F.ver_id[vi] : 0;   /* index 0 is the newest: no override needed */
+    if (!F.ctx || F.rw != color->w || F.rh != color->h || F.dw != out->w || F.dh != out->h || over != F.ctx_over) {
         ffx_release();
         VkDeviceContext dc = { F.dev, F.phys, F.gdpa };
         ffxCreateContextDescUpscaleVersion ver;
         memset(&ver, 0, sizeof ver);
         ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
         ver.version = FFX_UPSCALER_VERSION;
+        ffxOverrideVersion ov;
+        memset(&ov, 0, sizeof ov);
+        ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+        ov.versionId = over;
+        if (over) ver.header.pNext = &ov.header;
         ffxCreateBackendVKDesc be;
         memset(&be, 0, sizeof be);
         be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
@@ -272,17 +352,19 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
         cd.fpMessage = ffx_msg;
         const ffxReturnCode_t r = F.create(&F.ctx, &cd.header, NULL);
         if (r != FFX_API_RETURN_OK || !F.ctx) {
-            FFX_LOG("context creation failed (%u): FSR 2.2 instead\n", (unsigned)r);
+            snprintf(F.why, sizeof F.why, "AMD's FSR context could not be made (FSR API error %u)", (unsigned)r);
+            FFX_LOG("%s: FSR 2.2 instead\n", F.why);
             F.ctx = NULL; F.failed = 1; return 0;
         }
-        F.rw = color->w; F.rh = color->h; F.dw = out->w; F.dh = out->h;
+        F.rw = color->w; F.rh = color->h; F.dw = out->w; F.dh = out->h; F.ctx_over = over;
         ffxQueryGetProviderVersion pv;
         memset(&pv, 0, sizeof pv);
         pv.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
         if (F.query(&F.ctx, &pv.header) == FFX_API_RETURN_OK && pv.versionName)
             snprintf(F.version, sizeof F.version, "%s", pv.versionName);
-        FFX_LOG("context %ux%u -> %ux%u, provider %s (id 0x%llX)%s\n", F.rw, F.rh, F.dw, F.dh,
+        FFX_LOG("context %ux%u -> %ux%u, provider %s (id 0x%llX)%s%s\n", F.rw, F.rh, F.dw, F.dh,
                 F.version[0] ? F.version : "?", (unsigned long long)pv.versionId,
+                over ? " (picked: FSR 3)" : F.want == 4 && vi < 0 ? " (no FSR 4 here: the newest)" : "",
                 linear ? ", colour as linear (PS3RECOMP_FFX_LINEAR=1)" : "");
         reset = 1;
     }
@@ -327,13 +409,18 @@ extern "C" void vk_ffxup_shutdown(void)
 {
     ffx_release();
     if (F.dll) ffx_close(F.dll);
+    const int want = F.want;
     memset(&F, 0, sizeof F);
+    F.want = want;   /* (fx2) the menu's choice outlives a device */
 }
 
 #else   /* built without the SDK (or neither Windows nor Linux): FSR 2.2.1 (vk_fsr2.inc) is the temporal FSR */
 extern "C" int vk_ffxup_wanted(void) { return 0; }
-extern "C" int vk_ffxup_init(VkPhysicalDevice p, VkDevice d, PFN_vkGetDeviceProcAddr g) { (void)p; (void)d; (void)g; return 0; }
+extern "C" int vk_ffxup_init(VkPhysicalDevice p, VkDevice d, PFN_vkGetDeviceProcAddr g, unsigned f) { (void)p; (void)d; (void)g; (void)f; return 0; }
 extern "C" int vk_ffxup_ready(void) { return 0; }
+extern "C" const char* vk_ffxup_why(void) { return "this build has no AMD FSR SDK"; }
+extern "C" void vk_ffxup_want(int major) { (void)major; }
+extern "C" int vk_ffxup_has(int major) { (void)major; return 0; }
 extern "C" const char* vk_ffxup_version(void) { return NULL; }
 extern "C" int vk_ffxup_evaluate(VkCommandBuffer c, const vk_dlss_image* a, const vk_dlss_image* z, const vk_dlss_image* m,
                                  const vk_dlss_image* k, const vk_dlss_image* o, const vk_fsr_cam* cam)

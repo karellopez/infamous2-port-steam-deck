@@ -156,6 +156,7 @@ static int pfx_parse_num(const char* v, double* out)
 }
 
 static void pfx_env(void);
+static int pfx_upscaler_value(const char* v);   /* (fx2) below */
 static int pfx_set_one(const char* name, const char* value, int from_env)
 {
     double d = 0.0;
@@ -200,11 +201,8 @@ static int pfx_set_one(const char* name, const char* value, int from_env)
         if (pct < 0) goto bad;
         vk_postfx_set_upscale_mode(pct);
     } else if (!strcmp(name, "PS3RECOMP_UPSCALER")) {
-        /* [live] auto | fsr1 | fsr2 | dlss (the menu's names), or 0 (auto) / 1 / 2 / 3 */
-        const int u = (!*value || !strcmp(value, "auto") || !strcmp(value, "0")) ? 3
-                    : (!strcmp(value, "fsr1") || !strcmp(value, "fsr") || !strcmp(value, "1")) ? 0
-                    : (!strcmp(value, "fsr3") || !strcmp(value, "fsr2") || !strcmp(value, "2")) ? 1
-                    : (!strcmp(value, "dlss") || !strcmp(value, "3")) ? 2 : -1;
+        /* [live] auto | fsr1 | fsr3 | dlss (the menu's names), or 0 (auto) / 1 / 2 / 3; (fx2) fsr22 | fsr31 | fsr4 */
+        const int u = pfx_upscaler_value(value);
         if (u < 0) goto bad;
         vk_postfx_set_upscaler(u);
     } else {
@@ -310,14 +308,31 @@ int vk_postfx_up_sizes_get(unsigned* dw, unsigned* dh, unsigned* ow, unsigned* o
     *dw = PFX_LOAD(s_up_dw); *dh = PFX_LOAD(s_up_dh); *ow = PFX_LOAD(s_up_ow); *oh = PFX_LOAD(s_up_oh);
     return *dw != 0;
 }
+/* (fx2) PS3RECOMP_UPSCALER's values -> the setting (VK_UP_SET_*); -1 = not understood */
+static int pfx_upscaler_value(const char* v)
+{
+    if (!v || !*v || !strcmp(v, "auto") || !strcmp(v, "0")) return VK_UP_SET_AUTO;
+    if (!strcmp(v, "fsr1") || !strcmp(v, "fsr") || !strcmp(v, "1")) return VK_UP_SET_FSR1;
+    if (!strcmp(v, "fsr3") || !strcmp(v, "fsr2") || !strcmp(v, "2")) return VK_UP_SET_TEMPORAL;
+    if (!strcmp(v, "dlss") || !strcmp(v, "3")) return VK_UP_SET_DLSS;
+    if (!strcmp(v, "fsr22") || !strcmp(v, "fsr2.2")) return VK_UP_SET_FSR22;
+    if (!strcmp(v, "fsr31") || !strcmp(v, "fsr3.1")) return VK_UP_SET_FSR31;
+    if (!strcmp(v, "fsr4")) return VK_UP_SET_FSR4;
+    return -1;
+}
 /* [up] PS3RECOMP_UPSCALER=auto|fsr1|fsr3|dlss (the F2 menu's "Upscaler"; fsr2 = fsr3): which upscaler runs at the
  * composite when the render size is below the window. The older test switches PS3RECOMP_UP_FSR2=1 /
  * PS3RECOMP_UP_DLSS=1 still work. The setting: 0 = FSR 1 (the post chain), 1 = FSR 2, 2 = DLSS, 3 = Auto
  * (the default, 2026-11-30, request: "leave it at auto and leave people to choose"): DLSS when NGX is ready
  * (an NVIDIA RTX card), else the temporal FSR (1: AMD's FSR 3.1 / 4 through vk_ffxup.cpp, else FSR 2.2.1); the temporal paths fall back to FSR 1 by themselves when
- * they cannot run (no camera yet, no depth view, a device without their formats: vk_upscale.inc). */
+ * they cannot run (no camera yet, no depth view, a device without their formats: vk_upscale.inc).
+ * (fx2, 2026-12-11) The temporal FSR by name: fsr22 = the port's FSR 2.2.1 (vk_fsr2.inc), fsr31 = AMD's FSR 3.1 through
+ * the FSR API (vk_ffxup.cpp: Linux libffx_fsr3_vk.so, Windows AMD's DLLs with the 3.1 provider picked), fsr4 = AMD's
+ * newest (FSR 4 where AMD's Windows DLL offers it, else 3.1). fsr3 (the old value; the Steam Deck Quality preset's) and
+ * Auto keep their old meaning: Windows AMD's newest, Linux FSR 2.2 (FSR 3.1 with fsr1's PS3RECOMP_FFX_LINUX=1). Each
+ * AMD choice falls back to FSR 2.2 when AMD's FSR cannot run here (vk_upscale.inc says why, once). */
 static int s_set_upscaler = -1;      /* [live] -1 = not read yet */
-void vk_postfx_set_upscaler(int u) { PFX_STORE(s_set_upscaler, u < 0 || u > 3 ? 3 : u); }
+void vk_postfx_set_upscaler(int u) { PFX_STORE(s_set_upscaler, u < 0 || u > VK_UP_SET_LAST ? VK_UP_SET_AUTO : u); }
 int vk_postfx_upscaler_setting(void)
 {
     int u = PFX_LOAD(s_set_upscaler);
@@ -326,9 +341,7 @@ int vk_postfx_upscaler_setting(void)
         const char* f2 = getenv("PS3RECOMP_UP_FSR2");
         const char* dl = getenv("PS3RECOMP_UP_DLSS");
         u = 3;
-        if (e && *e) u = (!strcmp(e, "fsr1") || !strcmp(e, "fsr") || !strcmp(e, "1")) ? 0
-                       : (!strcmp(e, "fsr3") || !strcmp(e, "fsr2") || !strcmp(e, "2")) ? 1
-                       : (!strcmp(e, "dlss") || !strcmp(e, "3")) ? 2 : 3;
+        if (e && *e) { u = pfx_upscaler_value(e); if (u < 0) u = VK_UP_SET_AUTO; }
         else if (dl && *dl == '1') u = 2;
         else if (f2 && *f2 == '1') u = 1;
         PFX_STORE(s_set_upscaler, u);
@@ -338,7 +351,24 @@ int vk_postfx_upscaler_setting(void)
 int vk_postfx_upscaler(void)
 {
     const int u = vk_postfx_upscaler_setting();
-    return u == 3 ? (vk_dlss_ready() ? 2 : 1) : u;
+    return u == VK_UP_SET_AUTO ? (vk_dlss_ready() ? 2 : 1) : u >= VK_UP_SET_FSR22 ? 1 : u;
+}
+/* (fx2) which temporal FSR the setting asks for (when vk_postfx_upscaler() is 1): VK_UP_TFSR_22 the port's FSR 2.2,
+ * VK_UP_TFSR_31 AMD's FSR 3.x, VK_UP_TFSR_NEWEST AMD's newest. The old value (fsr3) and Auto: the platform's old
+ * default. AMD's choices fall back to FSR 2.2 at the composite when AMD's FSR cannot run. */
+int vk_postfx_temporal_fsr(void)
+{
+    const int u = vk_postfx_upscaler_setting();
+    if (u == VK_UP_SET_FSR22) return VK_UP_TFSR_22;
+    if (u == VK_UP_SET_FSR31) return VK_UP_TFSR_31;
+    if (u == VK_UP_SET_FSR4) return VK_UP_TFSR_NEWEST;
+#ifdef _WIN32
+    return VK_UP_TFSR_NEWEST;                     /* AMD's DLLs when they are there, as before */
+#else
+    static int lx = -1;                           /* fsr1's test switch: the old value runs FSR 3.1 */
+    if (lx < 0) { const char* e = getenv("PS3RECOMP_FFX_LINUX"); lx = e && *e == '1'; }
+    return lx ? VK_UP_TFSR_31 : VK_UP_TFSR_22;   /* FSR 2.2, as before */
+#endif
 }
 void vk_postfx_split_active(int on) { PFX_STORE(s_split, on ? 1 : 0); }
 int vk_postfx_split(void) { return PFX_LOAD(s_split); }

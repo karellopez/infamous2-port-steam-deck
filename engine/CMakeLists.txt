@@ -319,11 +319,12 @@ if(PS3RECOMP_RSX_VULKAN)
     else()
         message(STATUS "  DLSS:         no NVIDIA DLSS SDK in '${PS3RECOMP_DLSS_SDK}': vk_dlss.cpp is stubs")
     endif()
-    # [up] AMD FSR 3.1 / 4 through AMD's FSR API (libs/video/vk_ffxup.cpp, PS3RECOMP_UPSCALER=fsr3): only when the
+    # [up] AMD FSR 3.1 / 4 through AMD's FSR API (libs/video/vk_ffxup.cpp, PS3RECOMP_UPSCALER=fsr31 / fsr4): only when the
     # FidelityFX SDK's API headers are in PS3RECOMP_FFX_SDK (default: deps/fidelityfx-sdk-2.4.0 beside Vulkan-Headers).
     # Nothing is linked: AMD's signed DLLs are loaded at run time (rebuild_win.py copies them beside the exe).
-    # Linux (fsr1, test switch PS3RECOMP_FFX_LINUX=1, default off): the same code dlopens libffx_fsr3_vk.so beside the
-    # exe, AMD's FSR 3.1.6 upscaler built from the SDK's MIT source by tools/ffx_linux/build_ffx_linux.py.
+    # Linux (fsr1's test switch; fx2 2026-12-11: a real option): the same code dlopens libffx_fsr3_vk.so beside the exe,
+    # AMD's FSR 3.1.6 upscaler built from the SDK's MIT source by tools/ffx_linux/build_ffx_linux.py -- here, as part of
+    # every build (the target ps3recomp_ffx_linux below).
     target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_ffxup.cpp")
     if(NOT PS3RECOMP_FFX_SDK AND PS3RECOMP_VULKAN_INCLUDE_DIR)
         get_filename_component(PS3RECOMP_FFX_SDK "${PS3RECOMP_VULKAN_INCLUDE_DIR}/../../fidelityfx-sdk-2.4.0" ABSOLUTE)
@@ -338,6 +339,56 @@ if(PS3RECOMP_RSX_VULKAN)
             target_link_libraries(ps3recomp_runtime PRIVATE ${CMAKE_DL_LIBS})
         endif()
         message(STATUS "  FSR 3.1:      AMD FidelityFX SDK found (${PS3RECOMP_FFX_SDK})")
+        # (fx2) Linux: libffx_fsr3_vk.so beside the game program (CMAKE_BINARY_DIR), made by tools/ffx_linux/build_ffx_linux.py
+        # from the SDK's MIT source; its passes through Microsoft's DXC (PS3RECOMP_DXC, default the newest deps/dxc-*/bin/dxc
+        # beside the SDK: FP32 + FP16, as AMD builds them), else glslang's HLSL front end (FP32 only). Made again when the
+        # script, its glue or the compiler change; about a minute. Optional: a failure is a note in the log and no library
+        # (the game then runs FSR 2.2 when FSR 3.1 is picked). PS3RECOMP_FFX_LINUX_BUILD=OFF: not made at all.
+        option(PS3RECOMP_FFX_LINUX_BUILD "Linux: build AMD's FSR 3.1 (libffx_fsr3_vk.so) beside the game program" ON)
+        get_filename_component(_ps3_ffx_tools "${CMAKE_CURRENT_SOURCE_DIR}/../tools/ffx_linux" ABSOLUTE)
+        if(NOT WIN32 AND PS3RECOMP_FFX_LINUX_BUILD AND EXISTS "${_ps3_ffx_tools}/build_ffx_linux.py")
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            if(NOT PS3RECOMP_DXC)
+                file(GLOB _ps3_dxcs "${PS3RECOMP_FFX_SDK}/../dxc-*/bin/dxc")
+                if(_ps3_dxcs)
+                    list(SORT _ps3_dxcs)
+                    list(GET _ps3_dxcs -1 PS3RECOMP_DXC)
+                endif()
+            endif()
+            set(_ps3_ffx_dxc)
+            set(_ps3_ffx_deps "${_ps3_ffx_tools}/build_ffx_linux.py" "${_ps3_ffx_tools}/ffx_linux_glue.cpp"
+                "${_ps3_ffx_tools}/ffx_linux_compat.h" "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/upscalers/fsr3/include/ffx_fsr3upscaler.h")
+            if(PS3RECOMP_DXC AND EXISTS "${PS3RECOMP_DXC}")
+                set(_ps3_ffx_dxc --dxc "${PS3RECOMP_DXC}")
+                list(APPEND _ps3_ffx_deps "${PS3RECOMP_DXC}")
+            endif()
+            set(_ps3_ffx_jobs 4)
+            if(DEFINED ENV{PORT_JOBS})
+                set(_ps3_ffx_jobs $ENV{PORT_JOBS})
+            endif()
+            set(_ps3_ffx_ld)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                set(_ps3_ffx_ld --ldflags=-fuse-ld=lld)   # the port's toolchain links with lld (a PC may have no other linker)
+            endif()
+            set(_ps3_ffx_stamp "${CMAKE_BINARY_DIR}/ffx_linux/libffx_fsr3_vk.stamp")
+            add_custom_command(OUTPUT "${_ps3_ffx_stamp}"
+                COMMAND "${Python3_EXECUTABLE}" -I "${_ps3_ffx_tools}/build_ffx_linux.py" --optional
+                        --sdk "${PS3RECOMP_FFX_SDK}" --out "${CMAKE_BINARY_DIR}/ffx_linux"
+                        --vk-include "${PS3RECOMP_VULKAN_INCLUDE_DIR}" --cxx "${CMAKE_CXX_COMPILER}" ${_ps3_ffx_ld}
+                        ${_ps3_ffx_dxc} --jobs ${_ps3_ffx_jobs} --install "${CMAKE_BINARY_DIR}" --stamp "${_ps3_ffx_stamp}"
+                DEPENDS ${_ps3_ffx_deps}
+                COMMENT "AMD FSR 3.1 for Linux: libffx_fsr3_vk.so (about a minute)"
+                VERBATIM)
+            add_custom_target(ps3recomp_ffx_linux ALL DEPENDS "${_ps3_ffx_stamp}")
+            # the game's project adds this directory EXCLUDE_FROM_ALL: false here puts the library in the game's own "all"
+            # (built beside the program's own compile, not before it)
+            set_target_properties(ps3recomp_ffx_linux PROPERTIES EXCLUDE_FROM_ALL FALSE)
+            if(PS3RECOMP_DXC)
+                message(STATUS "  FSR 3.1:      Linux library built here (passes: DXC ${PS3RECOMP_DXC}, FP32 + FP16)")
+            else()
+                message(STATUS "  FSR 3.1:      Linux library built here (passes: glslang, FP32; no deps/dxc-*)")
+            endif()
+        endif()
     else()
         message(STATUS "  FSR 3.1:      no AMD FidelityFX SDK in '${PS3RECOMP_FFX_SDK}': vk_ffxup.cpp is stubs (FSR 2.2 instead)")
     endif()

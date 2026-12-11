@@ -36,6 +36,15 @@ static volatile int s_live_req;   /* a change is waiting for the next frame boun
 static u32 s_live_n;
 
 static int vk_live_temporal(void) { return s_up.on && (vk_postfx_upscaler() == 1 || vk_dlss_active()); }
+/* (fx2) the temporal FSR the choice runs, for the [live] line (fsr1/fx1 printed "FSR 3.1 (else 2.2)" whatever ran) */
+static const char* vk_live_tfsr_name(int autoc)
+{
+    const int tf = vk_postfx_temporal_fsr();
+    if (tf == VK_UP_TFSR_22) return autoc ? "Auto: FSR 2.2" : "FSR 2.2";
+    if (!vk_ffxup_ready()) return autoc ? "Auto: FSR 2.2 (AMD's FSR cannot run here)" : "FSR 2.2 (AMD's FSR cannot run here)";
+    if (tf == VK_UP_TFSR_31) return autoc ? "Auto: AMD FSR 3.1" : "AMD FSR 3.1";
+    return autoc ? "Auto: AMD FSR (the newest: 3.1 / 4)" : "AMD FSR (the newest: 3.1 / 4)";
+}
 static int vk_live_jitter_on(void)
 {
     static int force = -1;
@@ -297,8 +306,8 @@ static void vk_live_rebuild(void)
            "upscaler %s: %u targets remade%s%s in %.0f ms\n",
            (was_q * 100u + 6u) / 12u, (q * 100u + 6u) / 12u, vk_res_px_x(s_res.gw), vk_res_px(s_res.gh), s_res.dw, s_res.dh,
            was_split ? "on" : "off", s_up.on ? "on" : "off",
-           !s_up.on ? "none (no split)" : vk_postfx_upscaler_setting() == 3 ? (vk_dlss_active() ? "Auto: DLSS" : "Auto: FSR 3.1 (else 2.2)") :
-           vk_postfx_upscaler() == 1 ? "FSR 3.1 (else 2.2)" : vk_dlss_active() ? "DLSS" :
+           !s_up.on ? "none (no split)" : vk_postfx_upscaler_setting() == VK_UP_SET_AUTO ? (vk_dlss_active() ? "Auto: DLSS" : vk_live_tfsr_name(1)) :
+           vk_postfx_upscaler() == 1 ? vk_live_tfsr_name(0) : vk_dlss_active() ? "DLSS" :
            vk_postfx_upscaler() == 2 ? "FSR 1 (DLSS unavailable)" : "FSR 1",
            nmade, nfail ? " (some FAILED: out of video memory?)" : "", disp_bad ? " (no display image!)" : "",
            ((double)clock() / (double)CLOCKS_PER_SEC - t0) * 1000.0);
