@@ -213,7 +213,7 @@ or add it to Steam. Your saves and settings stay.
 **On a Steam Deck the "Steam Deck" settings are the defaults** (F2 → Graphics → Quality preset → Steam Deck): 720p at
 the screen's 16:10, far shadows reduced, full ambient occlusion and soft shadows, the 60 fps cap. Settings you change
 yourself are kept. **Steam Deck Quality** (the same row) is a sharper picture from the same 1152x720: Upscaler quality
-Native (100%) with FSR 2.2, which smooths the edges and brings it to the screen's 1280x800 (about 7 % fewer fps). The *Upscaler* row also offers **FSR 3.1** (AMD's, built with the game from AMD's source): on the Deck it costs about 15 % more fps than FSR 2.2 and looks much softer in this game, so Steam Deck Quality keeps FSR 2.2. Docked to a 16:9 TV or monitor (or with Steam's 1280x720 per-game resolution), pick **16:9** in F2 → Display →
+Native (100%) with FSR 2.2, which smooths the edges and brings it to the screen's 1280x800 (about 7 % fewer fps). The *Upscaler* row also offers **FSR 3.1** (AMD's, built with the game from AMD's source): on the Deck it now needs about as much graphics card time as FSR 2.2 (3.6 ms a frame; it was twice that, AMD's code picked a slow kind of memory there) but looks much softer in this game, so Steam Deck Quality keeps FSR 2.2. Docked to a 16:9 TV or monitor (or with Steam's 1280x720 per-game resolution), pick **16:9** in F2 → Display →
 Aspect ratio: a 16:10 picture has black bars at its sides there.
 
 **The GPU clock on a Steam Deck** (a Steam setting the game cannot set: Game Mode, Quick Access (…) → Performance →
@@ -241,6 +241,12 @@ GPU share one 15 W budget, so the best clock depends on your settings:
   Internal resolution** (it was a share of the window, and the Internal resolution was ignored; the variable
   `PS3RECOMP_UPSCALE_BASE=window` gives the old way), and it works with a 16:10 or other wide picture too. The game has no motion data for
   people and effects, so those can look a little rougher while they move.
+- **Frame generation** (F2 → Quality → *Frame generation*: Off / On; Linux builds): AMD FSR 3 frame generation, built with the
+  game from AMD's source, shows a made-up picture between each two the game draws, so motion looks smoother (up to twice the
+  pictures on screen). It does not make the game itself faster, and the controls answer about half a frame later. It works with
+  any *Upscaler* choice or none; the menu and FPS counter are drawn on every shown picture. On a Steam Deck OLED set the *Frame
+  rate cap* to 45 (90 Hz screen: 90 shown), on the LCD Deck to 30, and only where the game holds that cap. Do not use it together
+  with Lossless Scaling's frame generation (lsfg-vk).
 - **Resolution and upscaler change in the running game,** no restart.
 - **HD texture pack support** (F2 → Image quality → *HD texture pack*, or Setup's checkbox and *add its zip*): sharper textures from the HD
   pack, a [separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing) into the port's `hdtex` folder. Smaller graphics cards load each texture at a lower size.
@@ -833,8 +839,8 @@ This port stands on other people's work:
   - AMD FidelityFX FSR 1 / CAS and FSR 2 (MIT)
   - AMD FidelityFX FSR 3.1 / 4: AMD's `amd_fidelityfx_*_vk.dll`, shipped beside the prebuilt engine, are AMD's, under
     AMD's FidelityFX SDK license (`amd_fidelityfx_LICENSE.md` next to them), not this project's license.
-  - AMD FSR 3.1 on Linux: `libffx_fsr3_vk.so`, built on your PC by setup from AMD's FSR SDK 2.4.0 source (MIT; setup downloads
-    the files it needs, each checked), with `amd_fidelityfx_LICENSE.md` next to it. Its shaders are compiled with Microsoft's
+  - AMD FSR 3.1 and FSR 3 frame generation on Linux: `libffx_fsr3_vk.so` and `libffx_fg_vk.so`, built on your PC by setup from
+    AMD's FSR SDK 2.4.0 source (MIT; setup downloads the files it needs, each checked), with `amd_fidelityfx_LICENSE.md` next to them. Its shaders are compiled with Microsoft's
     [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) (downloaded by setup, used only while building;
     LLVM / NCSA license).
   - NVIDIA FXAA 3.11

@@ -3015,6 +3015,12 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3RECOMP_FFX / PS3RECOMP_FFX_LINUX | unset (fx2: FSR 3.1 used when libffx_fsr3_vk.so is beside the exe) | unset | ours | =0: no FSR 3.1 library, no device features for it (the device as before fx2); PS3RECOMP_FFX_LINUX=1 (fsr1's) also makes fsr3 / Auto run FSR 3.1 |
 | PS3RECOMP_FFX_FP16 | unset (fx2, a comparison switch, read by the library) | unset | ours | =0: FSR 3.1's FP32 passes instead of AMD's FP16 choice |
 | PS3RECOMP_FFX_LINUX_BUILD (CMake) / PS3RECOMP_DXC | ON / newest deps/dxc-*/bin/dxc (fx2) | ON | ours | the engine's build makes libffx_fsr3_vk.so beside the game (optional); OFF = not made |
+| PS3RECOMP_FRAMEGEN | 0 (fx3, branch fsr-v064) | 0 | ours | F2 > Quality > Frame generation: 1 = AMD FSR 3 frame generation on (live); any upscaler or none |
+| PS3RECOMP_FG_LIB | unset (fx3: frame generation loadable when libffx_fg_vk.so is beside the exe) | unset | ours | =0: the library never loaded (no queue lock, no extra swapchain images: the device and present as fx2a) |
+| PS3RECOMP_FG_PACE / _TRACE / _SEQ / _DEBUG_VIEW / _DEBUG_TEAR / _PASSPROF | unset (fx3, checks) | unset | ours | 0: both presents at once / a file of each present's time / PS3RECOMP_SHOT_SEQ of the generated (gen), shown (real) or both / AMD's debug drawing / per-pass GPU times |
+| PS3RECOMP_FG_TEST_FS / _TEST_UP | unset (fx3, tests) | unset | ours | every N s a fullscreen flip / an upscaler change through the menu's appliers |
+| PS3RECOMP_FFX_MEMFIX | 1 (fx3, read by both FFX libraries) | 1 | ours | AMD's backend never allocates RADV's DEVICE_COHERENT / UNCACHED memory type; 0 = AMD's pick (FSR 3.1 pass 7.3 ms instead of 3.6, frame generation 20-26 ms instead of ~4.5) |
+| PS3_LIVEAB switch PS3RECOMP_FRAMEGEN | (fx3) | | ours | the in-run A/B can flip frame generation |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3315,6 +3321,58 @@ mg23r profiles as a stand-in; measured on work/port/fx2t = the same FSR code, fx
 - **Open:** why FSR 3.1 is this soft here (not the inputs, not the build: next the reactive mask, a zero-jitter run, AMD's
   own DLL on Windows); its two pass-time states; the Windows FSR 3.1 / FSR 4 split (untested here); setup.sh's new step run
   as a whole and the sysroot toolchain (its parts were run by hand); the launchers' tables (still Auto / FSR 1 / FSR / DLSS).
+
+**FSR 3 frame generation as a separate option (agent fx3, 2026-12-11 night; branch fsr-v064, the code + docs commits after
+9d03763; NOTES.md "FSR 3 frame generation as a separate option (agent fx3)"; test exe work/port/fx3a, mg23r profiles as a
+stand-in; measured on work/port/fx3t (the same code before its last pacing step, fx2a's module: the cap / pacing / pictures /
+toggle runs) and on fx3a (latency, GPU cost, nothing changes, the long run))**
+- **What:** F2 > Quality > **Frame generation: Off / On (AMD FSR 3)** (settings.ini PS3RECOMP_FRAMEGEN, default 0, live). AMD's
+  FSR 3.1.6 frame generation (optical flow + frame interpolation), built from AMD's FSR SDK 2.4.0 MIT source (the SDK fsr1 / fx2
+  pinned: it has the whole frame generation source; no 1.1.x needed) into its own libffx_fg_vk.so (tools/ffx_linux/
+  build_ffx_fg_linux.py; DXC FP32 passes -- AMD's code picks no FP16 / wave64 tables for them here) by the normal build. Not AMD's
+  swapchain: the port presents itself. It works with Upscaler quality Off and with FSR 1 / FSR 2.2 / FSR 3.1: its inputs are the
+  composite's scene depth + camera vectors + fx1's camera inputs (vk_fsr_cam_make), with or without the upscaler's split.
+- **How to use (for the player):** F2 > Quality > Frame generation > On; Frame rate cap 45 on the OLED (90 Hz: 90 shown), 30 on
+  the LCD Deck, and only where the game holds that cap. Smoother motion, not a faster game: the controls answer about half a frame
+  later. Any Upscaler or none. **Not together with Lossless Scaling's frame generation (lsfg-vk): pick one.**
+- **Shown frames:** the generated frame and the real one go to two swapchain images (two more images once frame generation
+  has run); **the port's overlay (menu, FPS HUD) is drawn on both after generation, never interpolated**; the game's own HUD is
+  part of the picture and is interpolated (pictures: it stays sharp, the minimap's turn is in between). A pacing thread presents
+  the generated frame when the GPU is done (at least T/2 after the last real one), the real one T/2 later; once it has run every
+  present is its job (mixing presenting threads, and a context destroyed before its frame's submit, each stalled the swapchain:
+  both fixed).
+- **AMD's backend put its images in uncached memory** (findMemoryTypeIndex took the last matching type: RADV's
+  DEVICE_COHERENT | DEVICE_UNCACHED type 7): frame generation cost 20-26 ms of GPU time a frame, its atomic passes 10-30x slow.
+  Fixed for both FFX libraries (PS3RECOMP_FFX_MEMFIX=0 = before): frame generation **4.4-4.9 ms generate + 0.3 ms prepare** a
+  frame (GPU profiler; optical flow ~2.7 of it); with Upscaler quality Off the vectors pass it needs alone 0.09 ms. **FSR 3.1's pass 3.62 / 3.64 ms instead of 7.90 / 6.60** (2 runs each; profiled
+  fps 57.2 / 56.2 vs 48.5 / 51.5): fx2's "two states" were this; its -15 % against FSR 2.2 should mostly go (not re-measured side
+  by side tonight). Its softness is not this.
+- **At a 45 cap, real clock (street walk, Steam Deck preset, mailbox, the 89.9 Hz panel), one run each unless said:** FG off
+  45.0 / 44.9 fps (2 runs); FG on real 45.0 / 44.9, **shown 90.0**; no upscaler / FSR 2.2 / FSR 3.1 / FSR 1 all hold 44.8-45.0 real,
+  90.0 shown. Shown-frame intervals (present calls) **median 11.10 ms, p95 11.4-12.1, p99 12.1-13.0, 99-100 % within 2 ms**,
+  generated -> real and real -> generated both 11.10. V-Sync On (FIFO) the same (p99 12.35). Cap 30: 30.0 / 60.0, 16.66 ms (p99
+  17.4). Cap 60: 120 even presents a second on a 89.9 Hz panel (one in four replaced in the mailbox): use half the refresh.
+- **Uncapped, frame-stepped (the cost to real frames):** in-run A/B on the street walk, both phases: **-5.7 % real fps (SE 2.7)**,
+  CPU -1.56 W / GPU +1.48 W (SE 0.10 each) in the same 15 W: its GPU work takes power from the CPU-bound game. At the cap: none.
+- **Stability / changes:** **20 minutes on (fx3a, the street loop, real clock, cap 45, FG on throughout, fullscreen flips every 5 min and
+  upscaler changes every 4 min): a clean exit (exit code 0, by itself), no failed submit / acquire, RSS 860 -> 1,043 MB (hd17c's
+  own long run 776 -> 1,000), 10 seconds with a frame over 100 ms (the start and the 8 test changes); real / shown by stretch:
+  no upscaler 44.98 / 89.91, FSR 2.2 41.74 / 83.43 and FSR 3.1 40.92 / 81.80 (both partly fullscreen 1280x800: the Deck does not
+  hold 45 there with FG on), FSR 1 44.98 / 89.90, Upscaler quality Off again 44.90 / 89.73; 16 live on / off toggles (two in-run A/Bs) without a stall; fullscreen flips every
+  10 s and upscaler changes every 12 s with it on (test switches PS3RECOMP_FG_TEST_FS / _UP): it carries on (~230 / ~140 ms hitch
+  at each).
+- **Nothing changes with it off** (quick street, frame-stepped, 3 rounds rotating): fx2a 61.87 (SE 0.46), fx3a FG off 61.60 (SE
+  0.56), fx3a without the library 62.09 (SE 0.41): fx3a vs fx2a -0.45 % (SE 0.18), without the library +0.36 % (SE 0.77); with vs
+  without the library -0.79 % (SE 0.82): within the noise (the stand-in profiles left 36 changed engine functions unprofiled).
+  FSR 2.2 (2 rounds): +1.22 % (SE 2.28).
+- **Latency (pipeline estimate, fx3a, cap 45):** the real frame is presented 29.4-31.1 ms after its submit (GPU done 16.5-18.1 ms);
+  without frame generation it would go at the submit and show when the GPU is done (~12-13.5 ms): **~18 ms later** for the real
+  frame (T/2 + its GPU time + 2 ms), ~7 ms later for the first picture that shows a change (the generated one). Not measured at
+  the screen (the input probe does not follow these presents).
+- **Open:** alt-tab and a real F11 by hand (the flips went through F11's own applier), the LCD Deck's 60 Hz, gamescope (Game
+  Mode), Windows (no frame generation there: AMD's DLLs not wired for it), the launchers' tables, the input probe (it does not
+  follow frame generation's presents), per-object motion vectors (#158: walkers and cars carry the camera's motion only, so their
+  generated frames rely on optical flow).
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 
