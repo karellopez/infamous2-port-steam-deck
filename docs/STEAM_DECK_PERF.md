@@ -3021,6 +3021,14 @@ merge (agent mg64)", work/bench/mg64)**
 | PS3RECOMP_FG_TEST_FS / _TEST_UP | unset (fx3, tests) | unset | ours | every N s a fullscreen flip / an upscaler change through the menu's appliers |
 | PS3RECOMP_FFX_MEMFIX | 1 (fx3, read by both FFX libraries) | 1 | ours | AMD's backend never allocates RADV's DEVICE_COHERENT / UNCACHED memory type; 0 = AMD's pick (FSR 3.1 pass 7.3 ms instead of 3.6, frame generation 20-26 ms instead of ~4.5) |
 | PS3_LIVEAB switch PS3RECOMP_FRAMEGEN | (fx3) | | ours | the in-run A/B can flip frame generation |
+| PS3RECOMP_FG_RESETFIX | 1 (fg2, branch fsr-v064) | 1 | ours | frame generation's own once-only reset (a camera cut, a resolution / upscaler change); 0 = the temporal upscaler's flag, never cleared without one: every generated frame a copy of the real one |
+| PS3RECOMP_FG_HUDLESS | 1 (fg2) | 1 | ours | the game's HUD kept out of interpolation: the picture before the HUD, through the same post chain, is AMD's HUD-less input; 0 = the HUD interpolated with the scene (a ghosted minimap) |
+| PS3RECOMP_FG_FIFO | 1 (fg2) | 1 | ours | frame generation on: the swapchain FIFO (each shown frame its own refresh) with 4 more images; 0 = the V-Sync row's mode and 2 more |
+| PS3RECOMP_FG_PACE2 | 1 (fg2) | 1 | ours | the pacing: this frame's own interval, the display's refresh as the least spacing, a bounded slack; 0 = fx3's (an average interval, a 1 ms a frame pull) |
+| PS3RECOMP_FG_HOLD | 1 (fg2) | 1 | ours | frame generation on: the frame cap at least two refreshes + 0.5 % (44.7 a second at 89.9 Hz); a lower cap stays; 0 = none |
+| PS3RECOMP_FG_FIF2 | 1 (fg2) | 1 | ours | frame generation on with 3 frame slots: the frame before done before the next is recorded (as PS3RECOMP_VK_FRAMES=2) |
+| PS3RECOMP_FG_REFRESH / _SCX | unset (fg2) | unset | ours | the display's refresh in Hz (else VK_GOOGLE_display_timing under gamescope, else SDL) / the swapchain images frame generation adds |
+| PS3RECOMP_FG_PLOG / _PWAIT / _CAP | unset (fg2, diagnostics) | unset | ours | a line per present (+ present wait, VK_GOOGLE_display_timing's actual times) / the presented images themselves (tools in work/bench/fg2/tools) |
 
 **hd16 candidate (agent cz4, 2026-12-09; branch `deck-v064` 7e5fd10's code + docs, not pushed, nothing installed; NOTES.md
 "The hd16 install candidate (agent cz4)")**
@@ -3334,6 +3342,8 @@ toggle runs) and on fx3a (latency, GPU cost, nothing changes, the long run))**
   build_ffx_fg_linux.py; DXC FP32 passes -- AMD's code picks no FP16 / wave64 tables for them here) by the normal build. Not AMD's
   swapchain: the port presents itself. It works with Upscaler quality Off and with FSR 1 / FSR 2.2 / FSR 3.1: its inputs are the
   composite's scene depth + camera vectors + fx1's camera inputs (vk_fsr_cam_make), with or without the upscaler's split.
+- *(fg2, 2026-12-11: in this version every "generated" frame was a copy of the real one -- a library build bug and a reset
+  left on; fixed, with the HUD kept out and any cap working: see fg2's entry below.)*
 - **How to use (for the player):** F2 > Quality > Frame generation > On; Frame rate cap 45 on the OLED (90 Hz: 90 shown), 30 on
   the LCD Deck, and only where the game holds that cap. Smoother motion, not a faster game: the controls answer about half a frame
   later. Any Upscaler or none. **Not together with Lossless Scaling's frame generation (lsfg-vk): pick one.**
@@ -3403,6 +3413,65 @@ candidate (agent fx4)"; nothing installed)**
   3.1 each started once; under gamescope 45 -> 89.9 shown (p99 12.6 ms, gamescope received 89.1 a second). Install / smoke scripts
   written, not run: work/bench/briefs/hd18-install.sh `<commit> hd18c` (installed must be hd17 702174a; the six files; 10 new tracked
   paths, none in E; new key PS3RECOMP_FRAMEGEN; UPSCALER values fsr22 / fsr31 / fsr4) and hd18-smoke.sh.
+
+**Frame generation that really makes in-between frames, at any base rate; the game's HUD kept out (agent fg2, 2026-12-11; branch
+fsr-v064, afa9dd7 the code + b98d81e the row help + 0c4b919 the diagnostics under gamescope + the docs commit; NOTES.md "Frame
+generation that really makes in-between frames ... (agent fg2)"; test exe work/port/fg2a, mg24r stand-in profiles, the engine only;
+nothing installed)**
+- **What the player saw was real:** "gamescope shows doubled frames but it looks like 30". fg2 captured the images actually handed
+  to vkQueuePresentKHR (PS3RECOMP_FG_CAP): **every "generated" image was the real frame presented after it** (mean |luma
+  difference| 0.00 in 79 of 79; its phase-correlation motion 1.000 of the way to the next real frame on all 3,006 tiles). Two
+  causes: (1) fx3's library build (tools/ffx_linux/build_ffx_fg_linux.py) bound AMD's read-only frame counter `r_counters` as a
+  UAV (the SPIR-V reflection read NonWritable per decoration, not per member): FrameIndexSinceLastReset() read 0 and AMD copied
+  the current frame -- with every upscaler; (2) the temporal upscaler's reset flag stayed on without a temporal upscaler (Upscaler
+  quality Off, FSR 1): every prepare asked AMD to reset. Both fixed (PS3RECOMP_FG_RESETFIX). Now: **made-up frames half way**:
+  tile ratio 0.502-0.505 (p25 0.455-0.472, p75 0.533-0.536) frame-stepped and on the real clock at both settings; 59 of 59
+  presented images new pictures.
+- **The minimap "distorted":** the game draws its HUD after the title's composite; interpolated, the made-up minimap was a
+  ghosted double (inside the minimap |made-up - real after| 17.7 while the two real ones differ by 1.2). Now the picture before
+  the HUD, through the same post chain, is AMD's HUD-less input (PS3RECOMP_FG_HUDLESS): AMD puts the real frame's HUD back on the
+  made-up one: inside the minimap |made-up - real after| 0.00, 100.0 % of its pixels equal (player's copy; Deck preset 0.01,
+  99.9 %). The minimap is drawn after the upscalers too, so FSR 2.2 / 3.1 never smear it.
+- **Presentation:** FIFO while it is on (+4 swapchain images; PS3RECOMP_FG_FIFO), the made-up frame half way through the frame's
+  own interval (PS3RECOMP_FG_PACE2), never two presents within one refresh, the game held to half the refresh (+2 %, +0.5 % when
+  the cap is already about half: PS3RECOMP_FG_HOLD; 44.0 a second on the 89.9 Hz OLED), one frame ahead (PS3RECOMP_FG_FIF2). 0
+  images replaced before scan-out in every run; the order real, made-up, real in every frame.
+- **How to use (for the player):** F2 > Quality > Frame generation > On. **Any Frame rate cap works** (30 gives 60 shown, uncapped
+  gives as many as the screen can show); while it is on the picture goes out with V-Sync On and the game runs at most half the
+  screen's refresh -- about 44 a second on the 90 Hz OLED (the status line says it). On the OLED, 60 shown (a 30 cap) alternate one
+  and two refreshes; a cap of 45, or the screen at 60 Hz (Steam menu > Performance > refresh rate) with a cap of 30, makes every
+  shown picture the same length. Use the game's own cap, not Steam's frame limiter (it limits the shown pictures). Turn
+  Lossless Scaling's lsfg-vk off for this game (the player's 09:01 session had it loaded, Multiplier 1). Gamescope's own fps
+  counter counts the pictures it receives: it said 60 before as well, when half of them were repeats.
+- **Numbers (fg2a, one run each, the real-clock street walk; desktop = KWin fullscreen 1280x800 on the 89.9 Hz panel; gamescope =
+  nested, Game Mode's flags, -r 90 / 60):**
+  - **cap 30:** FG on 30.0 real / 60.0 presented everywhere (desktop and gamescope, player's copy and Deck preset); gamescope
+    received 59.98-60.0 a second; present calls even (median 16.64 ms, 92-97 % within 2 ms under gamescope); 0 replaced; FG off
+    30.0. At -r 60 (an LCD-like screen): 29.9 / 59.7 (gamescope 59.69), 98.1 % within 2 ms of 16.70.
+  - **cap 60 / uncapped:** held to the display: 43.8-44.1 real / 87.5-88.1 presented (gamescope 87.9-88.2), present calls
+    11.24 ms, 97.7-99.2 % within 2 ms; FG off 59.1-63.9 real.
+  - **The made-up frame's place on the desktop's screen** (FIFO present-wait, refresh-quantised): 0.494-0.506 of the way between
+    its real neighbours (cap 60 / uncapped p10-p90 0.46-0.59; cap 30 on the 90 Hz panel 0.36-0.68: one or two refreshes).
+  - **Latency** (the real frame's present call after its submit; FG off presents at the submit and the picture shows when the
+    GPU is done, ~15-20 ms, + the next refresh): cap 30 38-41 ms (FG's half frame 16.7 ms + its GPU work), held at 44 a second
+    32-41 ms; before fg2's hold / one-frame-ahead the player's own log said 57-62 ms. The one-frame-ahead wait (FG_FIF2) cuts the
+    tail: p95 45.6 vs 61.3 ms (player's copy uncapped, desktop).
+  - **Cost to the real frames (the display's limits off: FG_PACE=0, PACE2=0, FIFO=0, HOLD=0; quick street frame-stepped, 2 rounds):**
+    one round only (stopped at the wrap-up): Deck preset 62.21 -> 50.89 fps (-18.2 %), player's copy 57.59 -> 45.90 (-20.3 %)
+    (FG's GPU work + the one-frame-ahead wait); with the hold the game runs at most ~44 anyway at 90 Hz. Not repeated, no SE.
+  - **Nothing changes with it off:** NOT measured (stopped at the wrap-up). With frame generation off the new code is a load and a return in each hook,
+    FIFO / extra images / the hold / the one-frame-ahead wait apply only while it is on, and VK_GOOGLE_display_timing is enabled
+    only where gamescope's layer lists it; the FG-off runs above (30.0 at cap 30, 59-64 uncapped) match fx4 / series1's FG off.
+- **Diagnostics (all off by default):** PS3RECOMP_FG_CAP (the presented images), PS3RECOMP_FG_PLOG (+ _PWAIT: present wait on
+  the desktop; under gamescope's WSI layer the present-wait / display-timing diagnostics ended the game -- diagnostics only), tools
+  in work/bench/fg2/tools (fgmot.c, plog.py, hudcmp.py, gif.py).
+- **Pictures:** work/bench/fg2/shots (player-settings_cap30_FG-off-vs-on.gif + strips, deck-preset_cap30_FG-off-vs-on.gif,
+  minimap BEFORE / AFTER strips and minimap_BEFORE-vs-NOW_player-settings_slow.gif, BEFORE_hd18-framegen_made-up-is-a-copy_...).
+- **Open:** Cole's fast limbs smear in the made-up frames (no per-object motion vectors: the game's vectors carry the camera's
+  motion only, fx1's open item / #158); 60 shown on the 90 Hz OLED alternate one and two refreshes (inherent with one made-up
+  frame per real one); the hold means at most ~44 real a second at 90 Hz (the player's copy cap 60: 59.1 real without FG, 43.8
+  with it, but 87.5 shown); fg2a carries mg24r's profiles as a stand-in (an install wants the usual PGO retrain); Windows has no
+  frame generation.
 
 ## 7. Upstream v0.6.3 merge (2026-11-19, agent mg3; branch `deck-v063`, NOTES.md "v0.6.3 merge (agent mg3)")
 

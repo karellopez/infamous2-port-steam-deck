@@ -242,12 +242,14 @@ GPU share one 15 W budget, so the best clock depends on your settings:
   `PS3RECOMP_UPSCALE_BASE=window` gives the old way), and it works with a 16:10 or other wide picture too. The game has no motion data for
   people and effects, so those can look a little rougher while they move.
 - **Frame generation** (F2 → Quality → *Frame generation*: Off / On; Linux builds): AMD FSR 3 frame generation, built with the
-  game from AMD's source, shows a made-up picture between each two the game draws, so motion looks smoother (up to twice the
-  pictures on screen). It does not make the game itself faster, and the controls answer about half a frame later. It works with
-  any *Upscaler* choice or none; the menu and FPS counter are drawn on every shown picture. On a Steam Deck OLED set the *Frame
-  rate cap* to 45 (90 Hz screen: 90 shown), on the LCD Deck to 30, and only where the game holds that cap. Checked the way Game
-  Mode runs games (inside gamescope): 45 -> 90 shown at an even 11.1 ms, 30 -> 60 at 16.7 ms. Do not use it together
-  with Lossless Scaling's frame generation (lsfg-vk).
+  game from AMD's source, shows a made-up picture half way between each two the game draws, so motion looks smoother: twice the
+  pictures on screen at any *Frame rate cap* (30 gives 60) or none. The game's HUD (minimap, meters, prompts) is kept out of the
+  made-up pictures, and the menu and FPS counter are drawn on every shown picture. It does not make the game itself faster: the
+  controls answer about half a frame later. While it is on, the picture goes out with V-Sync and the game runs at most at half
+  the screen's refresh (two shown pictures each): 45 on a 90 Hz Steam Deck OLED, 30 at 60 Hz. On the OLED, 60 shown (a 30 cap)
+  alternate one and two refreshes; a 45 cap, or the screen at 60 Hz, makes every shown picture the same length. Use the game's
+  own *Frame rate cap*, not Steam's frame limiter (that one limits the shown pictures). Works with any *Upscaler* choice or
+  none. Do not use it together with Lossless Scaling's frame generation (lsfg-vk).
 - **Resolution and upscaler change in the running game,** no restart.
 - **HD texture pack support** (F2 → Image quality → *HD texture pack*, or Setup's checkbox and *add its zip*): sharper textures from the HD
   pack, a [separate download](https://drive.google.com/file/d/19hss_ldQopYeGIXAQNuyZIBQpf29qCXW/view?usp=sharing) into the port's `hdtex` folder. Smaller graphics cards load each texture at a lower size.
