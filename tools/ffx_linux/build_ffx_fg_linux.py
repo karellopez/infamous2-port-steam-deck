@@ -95,8 +95,14 @@ def reflect(words):
             entry = struct.pack("<%dI" % (n - 3), *a[2:]).split(b"\0")[0].decode()
         elif op == 71:  # OpDecorate
             deco.setdefault(a[0], {})[a[1]] = a[2] if len(a) > 2 else True
-        elif op == 72:  # OpMemberDecorate
-            nonwr.setdefault(a[0], []).append(a[2] == 24)
+        elif op == 72:  # OpMemberDecorate: per member, NonWritable (24) or not
+            # (fg2, 2026-12-11) per member, not per decoration: DXC gives a StructuredBuffer's member both Offset (35) and
+            # NonWritable, and the old list of "is this decoration NonWritable" was never all True -- so frame
+            # interpolation's read-only r_counters was taken for a UAV buffer, looked up in the UAV table (no such name)
+            # and bound to the wrong resource: FrameIndexSinceLastReset() read 0 every frame and every "generated" frame
+            # was a copy of the current one.
+            m = nonwr.setdefault(a[0], {})
+            m[a[1]] = m.get(a[1], False) or a[2] == 24
         elif op in (25, 26, 27, 28, 29, 30):
             types[a[0]] = (op, a[1:])
         elif op == 43:  # OpConstant
@@ -130,7 +136,7 @@ def reflect(words):
                     tn = tn[5:]
                 out["cb"].append((tn or name, binding, count, space))
             elif (sc == 2 and 3 in td) or (sc == 12 and 2 in td):
-                ro = bool(nonwr.get(t)) and all(nonwr[t])
+                ro = bool(nonwr.get(t)) and all(nonwr[t].values())
                 out["srvb" if ro else "uavb"].append((name, binding, count, space))
             else:
                 sys.exit(f"reflect: struct resource {name}: not a uniform or storage block")

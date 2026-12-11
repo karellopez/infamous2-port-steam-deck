@@ -303,6 +303,7 @@ static void vk_live_rebuild(void)
     s_jit_phases = 0;                               /* [up] the jitter's phases and size, again */
     s_ub_init = 0;                                  /* [up] the temporal upscaler's mip bias, again */
     s_up_reset = 1;                                 /* [up] FSR 2 / DLSS drop their history once */
+    s_fg_reset = 1;                                 /* (fg2) frame generation too, once */
     vk_live_gate();
     s_live_n++;
     VK_LOG("[live] internal %u%% -> %u%% of 720p (screen targets %ux%u, display image %ux%u), split %s -> %s, "

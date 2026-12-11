@@ -57,6 +57,9 @@ static struct {
     int reset_next;                   /* the next prepare / generate start afresh */
     int release_pending;              /* the context goes after this frame's submit (vk_fg_after_submit) */
     unsigned n_prep, n_gen, n_fail, nmsg;
+    uint64_t gen_fid;                 /* (fg2) the last generate's frame id, whether it reset, whether its id followed the last */
+    int gen_reset, gen_disjoint, prep_reset;
+    int said_hudless;
     char why[200];
     char version[32];
 } G;
@@ -286,6 +289,7 @@ extern "C" int vk_fg_prepare(VkCommandBuffer cmd, const vk_dlss_image* depth, co
     }
     G.fid = fid;
     G.prepared = 1;
+    G.prep_reset = d.reset ? 1 : 0;   /* (fg2) AMD's provider resets the generate of a prepare that asked to */
     if (d.reset) G.reset_next = 2;   /* the generate of this frame resets too */
     else G.reset_next = 0;
     if (G.n_prep++ == 0u)
@@ -297,7 +301,7 @@ extern "C" int vk_fg_prepare(VkCommandBuffer cmd, const vk_dlss_image* depth, co
 
 extern "C" void vk_fg_frame_skipped(void) { G.prepared = 0; G.reset_next = 1; }
 
-extern "C" int vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, const vk_dlss_image* out)
+extern "C" int vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, const vk_dlss_image* hudless, const vk_dlss_image* out)
 {
     if (!G.ok || G.failed || !color || !out || G.release_pending) return 0;
     /* the context follows the picture's size and the render size the prepares see; a new one starts at the next frame */
@@ -317,6 +321,13 @@ extern "C" int vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, c
     c.flags = fg_flags() | (unsigned)FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
     c.onlyPresentGenerated = false;
     c.frameID = G.fid;
+    /* (fg2) the picture WITHOUT the game's HUD (the same post chain, the same scaling): AMD's optical flow and interpolation
+     * run on it, and its last pass puts the HUD back from presentColor wherever the two differ (the current real frame's HUD,
+     * never interpolated: the minimap, meters and text are not warped) */
+    if (hudless && hudless->image && hudless->w == color->w && hudless->h == color->h) {
+        c.HUDLessColor = fg_res(hudless, FFX_API_RESOURCE_USAGE_READ_ONLY);
+        if (!G.said_hudless) { G.said_hudless = 1; FG_LOG("the game's HUD kept out of interpolation (AMD's HUD-less input, %ux%u)\n", hudless->w, hudless->h); }
+    }
     ffxReturnCode_t r = G.configure(&G.ctx, &c.header);
     if (r != FFX_API_RETURN_OK) {
         if (G.n_fail++ < 4u) FG_LOG("configure failed (%u)\n", (unsigned)r);
@@ -333,6 +344,8 @@ extern "C" int vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, c
     d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     d.minMaxLuminance[0] = 0.0f; d.minMaxLuminance[1] = 1000.0f;
     d.frameID = G.fid;
+    G.gen_disjoint = G.gen_fid && G.fid != G.gen_fid + 1u;   /* (fg2) AMD's provider resets then too */
+    G.gen_fid = G.fid; G.gen_reset = (d.reset ? 1 : 0) | (G.prep_reset ? 2 : 0);   /* 1 the generate's, 2 its prepare's */
     r = G.dispatch(&G.ctx, &d.header);
     if (r != FFX_API_RETURN_OK) {
         if (G.n_fail++ < 4u) FG_LOG("generate failed (%u)\n", (unsigned)r);
@@ -345,6 +358,13 @@ extern "C" int vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, c
     return 1;
 }
 
+extern "C" void vk_fg_last(unsigned long long* fid, int* reset, int* disjoint, unsigned* prepares)
+{
+    if (fid) *fid = G.gen_fid;
+    if (reset) *reset = G.gen_reset;
+    if (disjoint) *disjoint = G.gen_disjoint;
+    if (prepares) *prepares = G.n_prep;
+}
 extern "C" void vk_fg_shutdown(void)
 {
     if (G.ctx) { vk_fg_device_idle(); G.destroy(&G.ctx, NULL); G.ctx = NULL; }
@@ -359,10 +379,11 @@ extern "C" int vk_fg_ready(void) { return 0; }
 extern "C" const char* vk_fg_why(void) { return "this build has no AMD FSR 3 frame generation (Linux builds with the FSR SDK)"; }
 extern "C" int vk_fg_prepare(VkCommandBuffer c, const vk_dlss_image* z, const vk_dlss_image* m, const vk_fsr_cam* cam)
 { (void)c; (void)z; (void)m; (void)cam; return 0; }
-extern "C" int vk_fg_generate(VkCommandBuffer c, const vk_dlss_image* a, const vk_dlss_image* o) { (void)c; (void)a; (void)o; return 0; }
+extern "C" int vk_fg_generate(VkCommandBuffer c, const vk_dlss_image* a, const vk_dlss_image* h, const vk_dlss_image* o) { (void)c; (void)a; (void)h; (void)o; return 0; }
 extern "C" void vk_fg_frame_skipped(void) {}
 extern "C" void vk_fg_release(void) {}
 extern "C" void vk_fg_after_submit(void) {}
 extern "C" void vk_fg_shutdown(void) {}
 extern "C" void vk_fg_stats(unsigned* a, unsigned* b, unsigned* c) { if (a) *a = 0; if (b) *b = 0; if (c) *c = 0; }
+extern "C" void vk_fg_last(unsigned long long* f, int* r, int* d, unsigned* p) { if (f) *f = 0; if (r) *r = 0; if (d) *d = 0; if (p) *p = 0; }
 #endif

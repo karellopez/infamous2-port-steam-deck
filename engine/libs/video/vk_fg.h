@@ -24,12 +24,15 @@ const char* vk_fg_why(void);   /* why not (a short phrase), NULL when ready */
 int  vk_fg_prepare(VkCommandBuffer cmd, const vk_dlss_image* depth, const vk_dlss_image* mv, const vk_fsr_cam* cam);
 /* At the present: the frame half way between the last generated-for frame and this one, from color (the picture as
  * shown, RGBA8 UNORM, GENERAL, transfer source) into out (storage RGBA8, GENERAL, the same size). 1 = out written. */
-int  vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, const vk_dlss_image* out);
+int  vk_fg_generate(VkCommandBuffer cmd, const vk_dlss_image* color, const vk_dlss_image* hudless, const vk_dlss_image* out);
+/* (fg2) hudless: the same picture without the game's HUD (NULL: none); AMD interpolates it and puts color's HUD back on top */
 void vk_fg_frame_skipped(void);   /* a present without a prepare before it: the next one starts afresh */
 void vk_fg_release(void);         /* the context goes (option off / a size change) after this frame's submit; the library stays */
 void vk_fg_after_submit(void);    /* the presenting thread, after each frame's submit: a release asked for is done now */
 void vk_fg_shutdown(void);
 void vk_fg_stats(unsigned* prepared, unsigned* generated, unsigned* failed);
+/* (fg2) the last generate: AMD's frame id, the reset it asked, its id not the last + 1 (AMD resets then), prepares so far */
+void vk_fg_last(unsigned long long* fid, int* reset, int* disjoint, unsigned* prepares);
 /* (rsx_vulkan_backend.c, vk_fg_present.inc) the frames shown since the start: generated, real with a generated one before
  * it, real alone (frame generation on, no generated frame) -- the menu's "Now" line */
 void vk_fg_counts(unsigned long long* gen, unsigned long long* real, unsigned long long* alone);

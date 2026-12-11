@@ -447,9 +447,17 @@ static void vk_fg_inputs(vk_eng_obj* z, u32 w, u32 h, const vk_fsr_cam* cam)
     if (!z || !z->zv.view || z->w != w || z->h != h || !mvi || !s_cam.view || !fresh) { vk_fg_frame_skipped(); return; }
     const vk_dlss_image zi = { z->im.img, z->zv.view, s_vk.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT, VK_DS_ASPECT, w, h };
     const vk_dlss_image mi = { mvi, s_cam.view, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_COLOR_BIT, w, h };
+    /* (fg2) frame generation's own reset: a camera cut, or once after a resolution / upscaler change. cam->reset carries the
+     * temporal upscaler's s_up_reset, which only a temporal upscaler's run clears: with Upscaler quality Off or FSR 1 it
+     * stayed set, every prepare asked AMD to reset, and every "generated" frame was a copy of the real one after it (fg2's
+     * capture of the presented images: |generated - next real| 0.00 in 79 of 79 frames). PS3RECOMP_FG_RESETFIX=0: as before. */
+    static int fix = -1;
+    if (fix < 0) { const char* e = getenv("PS3RECOMP_FG_RESETFIX"); fix = !(e && *e == '0'); }
+    vk_fsr_cam fc = *cam;
+    if (fix) fc.reset = s_cam.cur[26] > 0.5f || s_fg_reset;
     vk_barrier_all();
     vk_gprof_stamp(GP_BGAP, w, h);
-    vk_fg_prepare(s_vk.cmd, &zi, &mi, cam);
+    if (vk_fg_prepare(s_vk.cmd, &zi, &mi, &fc)) s_fg_reset = 0;
     vk_gprof_stamp(GP_BPASS, 10016u, h);   /* "bpass 10016x<h>": frame generation's prepare (the GPU profiler) */
     vk_bb_forget();
     vk_barrier_all();
@@ -477,6 +485,8 @@ static void vk_fgc_finish(void)
     vk_fsr_cam_make(&cam, s->w, s->h);
     z = vk_eng_get(dep, VK_ENG_DEPTH);                /* (the table may have moved) */
     vk_fg_inputs(z, s->w, s->h, &cam);
+    s = vk_eng_get(src, VK_ENG_COLOR);
+    if (s) vk_fg_hudless_snap(s_vk.cmd, s->im.img, s->fmt, s->w, s->h);   /* (fg2) frame generation: the picture before the HUD */
     vk_bb_forget();
     vk_barrier_all();
     if (!s_batch.recording) vk_submit_and_wait();
@@ -700,6 +710,7 @@ static void vk_up_finish(void)
         pvkCmdBlitImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, d->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
         if (s_up.n_fx++ < 2u) VK_LOG("[up] composite: no post chain ran (AA off and Upscaling = bilinear?): linear stretch\n");
     }
+    vk_fg_hudless_snap(s_vk.cmd, d->im.img, d->fmt, d->w, d->h);   /* (fg2) frame generation: the picture before the HUD */
     /* the depth bound at the composite, nearest up to the twin's size.
      * (GitHub #158) A depth format without blit (AMD's D32_SFLOAT_S8_UINT) made none here, so the HUD drew on the
      * shared scratch depth, which nothing clears after it is made: what the HUD wrote there (its depth and

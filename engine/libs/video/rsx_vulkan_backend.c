@@ -610,6 +610,8 @@ static void vk_up_init_done(void);
 static void vk_up_forget(u32 handle);
 /* [live] vk_upscale_live.inc: the three Graphics settings changed while the game runs */
 static int s_up_reset;                  /* FSR 2 / DLSS drop their history at their next run */
+static int s_fg_reset = 1;              /* (fg2) frame generation drops its history at its next prepare (its own flag: s_up_reset
+                                         * is cleared only by a temporal upscaler's run, so without one it stayed set) */
 static int s_ub_init;                   /* 0: the texture mip bias for the temporal upscaler is found again */
 static int s_live_on;                   /* the live appliers are registered (the draw engine path) */
 /* PS3RECOMP_RES_LIVE=0: the three read at start only, as before (test switch); asked before vk_eng_init too */
@@ -1085,6 +1087,9 @@ static void vk_qlk_install_device(void);   /* (fx3) vk_fg_present.inc: the queue
 static void vk_qlk_install_wsi(void);
 static void vk_fgp_flush(void);
 static int vk_fg_seq_size(u32* w, u32* h);   /* (fx3) PS3RECOMP_FG_SEQ's picture size */
+static int vk_fgcap_wanted(void);            /* (fg2) vk_fg_present.inc: PS3RECOMP_FG_CAP (the swapchain is read back) */
+static void vk_fgcap_fence_done(VkFence fence);
+static void vk_fgpw_drain(void);             /* (fg2) PS3RECOMP_FG_PWAIT's waiter done with the swapchain */
 static int vk_load_device_functions(void)
 {
 #define LOAD_D(name) \
@@ -5317,6 +5322,7 @@ static void vk_seq_fence_done(VkFence fence);
 static void vk_shot_fence_done(VkFence fence)
 {
     vk_seq_fence_done(fence);                /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
+    vk_fgcap_fence_done(fence);              /* (fg2) PS3RECOMP_FG_CAP (a call, no branch) */
     if (__atomic_load_n(&s_shot.state, __ATOMIC_ACQUIRE) != SHOT_RECORDED || s_shot.fence != fence) return;
     vk_invalidate(&s_shot.buf);
     __atomic_store_n(&s_shot.state, SHOT_READY, __ATOMIC_RELEASE);
@@ -5600,9 +5606,11 @@ static __attribute__((noinline)) void vk_seq_fence_done(VkFence fence)
 }
 
 static int vk_fg_sc_extra(void);   /* (fx3) vk_fg_present.inc */
+static int vk_fg_fifo(void);       /* (fg2) frame generation on: FIFO */
 static int vk_create_swapchain(void)
 {
     vk_fgp_flush();                              /* (fx3) frame generation's pending presents go to the old one first */
+    vk_fgpw_drain();                             /* (fg2) PS3RECOMP_FG_PWAIT */
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_vk.phys, s_vk.surface, &caps),
              "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -5700,6 +5708,8 @@ static int vk_create_swapchain(void)
         VkPresentModeKHR pref = VK_PRESENT_MODE_MAILBOX_KHR;
         if (want && !strcmp(want, "fifo")) pref = VK_PRESENT_MODE_FIFO_KHR;
         else if (want && !strcmp(want, "immediate")) pref = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        const int fgf = vk_fg_fifo();       /* (fg2) frame generation on: FIFO, every shown frame its own refresh */
+        if (fgf) pref = VK_PRESENT_MODE_FIFO_KHR;
         VkPresentModeKHR modes[8];
         u32 nm = 8;
         if (pref != VK_PRESENT_MODE_FIFO_KHR && pvkGetPhysicalDeviceSurfacePresentModesKHR &&
@@ -5707,8 +5717,9 @@ static int vk_create_swapchain(void)
             for (u32 k = 0; k < nm; k++) if (modes[k] == pref) mode = pref;
         static int said = -1;   /* [overlay] logged again when the menu changes it */
         if (said != (int)mode) { said = (int)mode;
-            VK_LOG("present mode: %s\n", mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox (no vsync queue)"
-                                         : mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo (vsync)"); }
+            VK_LOG("present mode: %s%s\n", mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox (no vsync queue)"
+                                         : mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : "fifo (vsync)",
+                   fgf ? " -- frame generation is on (PS3RECOMP_FG_FIFO)" : ""); }
     }
 
     VkSwapchainKHR old = s_vk.swapchain;
@@ -5720,7 +5731,7 @@ static int vk_create_swapchain(void)
         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |   /* [overlay] it draws into them: */
                       (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
                       /* (rsx5) game-side screenshots (tests only) read them back */
-                      (s_shot.req[0] ? (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) : 0u),
+                      (s_shot.req[0] || vk_fgcap_wanted() ? (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) : 0u),
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = caps.currentTransform, .compositeAlpha = alpha,
         .presentMode = mode,
@@ -5925,6 +5936,7 @@ static void vk_cap_smooth(double period_s)
         st_f = st_held = st_held_us = st_max = st_behind = 0; st_t = now;
     }
 }
+static double vk_fg_cap_period(double cap_s);   /* (fg2) vk_fg_present.inc: frame generation's hold to half the display's refresh */
 static void vk_frame_limit(void)
 {
     static double period_s = -1.0;
@@ -5937,11 +5949,15 @@ static void vk_frame_limit(void)
         if (f > 0.0) fprintf(stderr, "[RSX vulkan] frame cap %.1f fps (PS3RECOMP_FPS_CAP)\n", f);
         else if (live) fprintf(stderr, "[RSX vulkan] frame cap off (PS3RECOMP_FPS_CAP)\n");
     }
+    /* (fg2) frame generation on: never faster than half the display's refresh (two shown frames a game frame); held here, at
+     * the frame's start, instead of in a queue of swapchain images behind the display (57 ms from submit to the screen) */
+    const double fg_p = vk_fg_cap_period(period_s);
+    const double period_eff = fg_p > period_s ? fg_p : period_s;
     {   /* (input064) PS3_INPUT_PACE: the beat is kept before the game's pad read instead (cellPad.c) */
         extern int ps3_input_pace_on(void);
         extern volatile unsigned g_ps3_input_pace_us;
         if (ps3_input_pace_on()) {
-            __atomic_store_n(&g_ps3_input_pace_us, period_s > 0.0 ? (unsigned)(period_s * 1e6) : 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_ps3_input_pace_us, period_eff > 0.0 ? (unsigned)(period_eff * 1e6) : 0u, __ATOMIC_RELEASE);
             /* (cap, 2026-11-30) the backstop: the pad read keeps the beat only while the game's frame thread calls
              * it every frame; after 8 presents with no pacing there (the opening's Beast fight), the present keeps
              * it, until the pad pacing runs again */
@@ -5951,14 +5967,14 @@ static void vk_frame_limit(void)
             const unsigned pc = __atomic_load_n(&g_ps3_input_paced, __ATOMIC_ACQUIRE);
             if (pc != seen) { seen = pc; quiet = 0; }
             else if (quiet < 8u) quiet++;
-            if (!s_sc_minimized && quiet < 8u) { vk_cap_smooth(period_s); return; }   /* minimized: no reads to pace (the game may stop polling) */
+            if (!s_sc_minimized && quiet < 8u) { vk_cap_smooth(period_eff); return; }   /* minimized: no reads to pace (the game may stop polling) */
             if (period_s > 0.0 && !s_sc_minimized && told < 4) {
                 told++;
                 fprintf(stderr, "[RSX vulkan] frame cap: the game's pad read is not on its frame thread here; the present keeps the cap\n");
             }
         }
     }
-    if (period_s <= 0.0) return;
+    if (period_eff <= 0.0) return;
 #ifdef _WIN32
     static LARGE_INTEGER freq;
     static LONGLONG next;
@@ -5969,7 +5985,7 @@ static void vk_frame_limit(void)
                                        TIMER_ALL_ACCESS);
         if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
     }
-    const LONGLONG per = (LONGLONG)(period_s * (double)freq.QuadPart);
+    const LONGLONG per = (LONGLONG)(period_eff * (double)freq.QuadPart);
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (!next || now.QuadPart - next > per) next = now.QuadPart;   /* first frame, or late: new beat */
@@ -5996,7 +6012,7 @@ static void vk_frame_limit(void)
     static struct timespec next;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    const long long per = (long long)(period_s * 1e9);
+    const long long per = (long long)(period_eff * 1e9);
     long long n = (long long)now.tv_sec * 1000000000ll + now.tv_nsec;
     long long t = (long long)next.tv_sec * 1000000000ll + next.tv_nsec;
     if (!t || n - t > per) t = n; else t += per;
@@ -6190,6 +6206,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         const u64 ta = ps3_ft_now();         /* (rsx5) timed and bounded (vk_acquire_timeout) */
         const VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, vk_acquire_timeout(), acq, VK_NULL_HANDLE, &idx);
         vk_pt_note(0, ps3_ft_now() - ta);
+        vk_fgx_acq_note(ps3_ft_now() - ta);  /* (fg2) frame generation on: the acquires' wait */
         if (r == VK_TIMEOUT || r == VK_NOT_READY) { vk_pt_skip(r); sc = 0; }
         else if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); sc = 0; }
         else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); sc = 0; }
@@ -6201,6 +6218,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         VkImage pf_img = cimg;
         uint32_t pf_w = cw, pf_h = ch;
         vk_postfx_compare_frame(fit0.x, fit1.x, (int)s_vk.sc_extent.width);   /* [menu-e] the menu's compare line */
+        vk_fg_hudless_pre(cmd, cimg, cview, cw, ch, (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y));   /* (fg2) */
         if (!vk_postfx_apply(cmd, cimg, cview, cw, ch, (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y),
                              &pf_img, &pf_w, &pf_h)) {
             pf_img = cimg; pf_w = cw; pf_h = ch;
@@ -6238,6 +6256,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
             pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                   0, 0, NULL, 0, NULL, 1, &b);
         vk_fg_finish_gen(cmd, fg_gi, ov);       /* (fx3) the same overlay on the generated frame */
+        vk_fgcap_record(cmd, idx, fg_gi, fence);   /* (fg2) PS3RECOMP_FG_CAP: the images as presented */
         vk_luma_record(cmd, cimg, cw, ch, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
         /* (rsx5) a test's screenshot: what the window gets */
         if (s_shot.can_read_sc)
@@ -6314,9 +6333,12 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     VkPresentIdKHR ilp_id = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &ilp_pid };
     if (ilp_pid) pi.pNext = &ilp_id;
     const VkSwapchainKHR ilp_sc = s_vk.swapchain;
+    vk_fgpl_ids fgpl_id; u64 fgpl_v;
+    vk_fgpl_pre(&pi, &fgpl_id, &fgpl_v);     /* (fg2) PS3RECOMP_FG_PLOG / _PWAIT */
     const u64 tp = ps3_ft_now();             /* (rsx5) */
     const VkResult r = pvkQueuePresentKHR(s_vk.queue, &pi);
     vk_pt_note(1, ps3_ft_now() - tp);
+    if (s_fgpl.on > 0) vk_fgpl_post(2, s_fgx_frame, idx, tp, ps3_ft_now(), fgpl_v, r, tp, ilp_sc, tp);
     if (ilp_on()) {
         const unsigned long long got = ilp_present_submitted(r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
         if (got && got == ilp_pid) vk_ilp_wait_push(got, ilp_sc);
@@ -6369,6 +6391,7 @@ static void vk_present_async(void)
     s_tq_nodrain = 1;
     vk_fif_advance();
     s_tq_nodrain = 0;
+    vk_fg_fif2_wait();                      /* (fg2) frame generation on: the CPU at most one frame ahead of the GPU */
     vk_pa_hold_ok = vk_present_async_ok();  /* (freeze) the next frame: held only if it ends here too */
     if (++s_ms_frames % 3000u == 0u && s_ms_chunks)   /* (midsub) */
         fprintf(stderr, "[RSX vulkan] mid-frame submits: %.2f chunks/frame (%llu frames)\n",
@@ -6516,6 +6539,7 @@ static void vk_present_window_body(void)
     VkImage pf_img = di->img;
     uint32_t pf_w = di_w, pf_h = di_h;
     vk_postfx_compare_frame(fit0.x, fit1.x, (int)s_vk.sc_extent.width);   /* [menu-e] the menu's compare line */
+    vk_fg_hudless_pre(s_vk.cmd, di->img, di->view, di_w, di_h, (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y));   /* (fg2) */
     if (!vk_postfx_apply(s_vk.cmd, di->img, di->view, di_w, di_h,
                          (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y), &pf_img, &pf_w, &pf_h)) {
         pf_img = di->img; pf_w = di_w; pf_h = di_h;
@@ -6558,6 +6582,7 @@ static void vk_present_window_body(void)
         pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                               0, 0, NULL, 0, NULL, 1, &b);
     vk_fg_finish_gen(s_vk.cmd, fg_gi, ov);   /* (fx3) the same overlay on the generated frame */
+    vk_fgcap_record(s_vk.cmd, idx, fg_gi, s_vk.fence);   /* (fg2) PS3RECOMP_FG_CAP */
     vk_gprof_stamp(GP_BLIT, s_vk.sc_extent.width, s_vk.sc_extent.height);
     vk_luma_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
     if (s_shot.can_read_sc)                  /* (rsx5) a test's screenshot: what the window gets */
@@ -6634,9 +6659,12 @@ static void vk_present_window_body(void)
     VkPresentIdKHR ilp_id = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &ilp_pid };
     if (ilp_pid) pi.pNext = &ilp_id;
     const VkSwapchainKHR ilp_sc = s_vk.swapchain;
+    vk_fgpl_ids fgpl_id; u64 fgpl_v;
+    vk_fgpl_pre(&pi, &fgpl_id, &fgpl_v);     /* (fg2) PS3RECOMP_FG_PLOG / _PWAIT */
     const u64 tp = ps3_ft_now();             /* (rsx5) */
     r = pvkQueuePresentKHR(s_vk.queue, &pi);
     vk_pt_note(1, ps3_ft_now() - tp);
+    if (s_fgpl.on > 0) vk_fgpl_post(2, s_fgx_frame, idx, tp, ps3_ft_now(), fgpl_v, r, tp, ilp_sc, tp);
     if (ilp_on()) {
         const unsigned long long got = ilp_present_submitted(r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
         if (got && got == ilp_pid) vk_ilp_wait_push(got, ilp_sc);
@@ -14419,6 +14447,12 @@ static int vk_init_all(u32 width, u32 height, const char* title)
                ffx_f16.shaderFloat16 ? "on" : "no", ffx_i16 ? "on" : "no", ffx_ssc.subgroupSizeControl ? "on" : "no",
                ffx_csd.computeDerivativeGroupLinear ? "on" : "no");
     }
+    /* (fg2) VK_GOOGLE_display_timing where the window system lists it (gamescope's WSI layer: Game Mode), with the frame
+     * generation library: the display's real refresh for frame generation's pacing (vk_fg_present.inc fgp_refresh). */
+    int fg_gdt = 0;
+    if (s_vk.windowed && vk_fg_wanted() && ndext < 40u && vk_has_device_extension(s_vk.phys, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
+        dev_exts[ndext++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME; fg_gdt = 1;
+    }
     /* (input064) PS3_INPUT_PROBE only: present ids + present wait (when a frame is shown).
      * Here, not last: the fallbacks below drop the last extension. */
     u32 ilp_ext_at = 0, n_ilp_ext = 0;
@@ -14426,7 +14460,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .presentId = VK_TRUE };
     VkPhysicalDevicePresentWaitFeaturesKHR ilp_fw = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .pNext = &ilp_fid, .presentWait = VK_TRUE };
-    if (s_vk.windowed && ilp_on() && vk_has_device_extension(s_vk.phys, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+    if (s_vk.windowed && (ilp_on() || vk_fgpw_wanted()) && vk_has_device_extension(s_vk.phys, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
         vk_has_device_extension(s_vk.phys, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
         ilp_ext_at = ndext;
         dev_exts[ndext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
@@ -14681,6 +14715,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
 #endif
     }
     ilp_set_present_wait(s_ilp_wait_fn != NULL);
+    vk_fgpw_set_fn(n_ilp_ext ? (PFN_vkWaitForPresentKHR)pvkGetDeviceProcAddr(s_vk.device, "vkWaitForPresentKHR") : NULL);   /* (fg2) */
+    if (fg_gdt) vk_fg_gdt_set((PFN_vkGetRefreshCycleDurationGOOGLE)pvkGetDeviceProcAddr(s_vk.device, "vkGetRefreshCycleDurationGOOGLE"),
+                              (PFN_vkGetPastPresentationTimingGOOGLE)pvkGetDeviceProcAddr(s_vk.device, "vkGetPastPresentationTimingGOOGLE"));
     if (dmg_dic) {   /* (drawmerge) */
         s_vk_diic = (PFN_vkCmdDrawIndexedIndirectCountKHR)pvkGetDeviceProcAddr(s_vk.device, "vkCmdDrawIndexedIndirectCountKHR");
         VK_LOG("[dmerge] indirect-count runs: vkCmdDrawIndexedIndirectCountKHR %s\n", s_vk_diic ? "loaded" : "MISSING");
@@ -15550,6 +15587,7 @@ void rsx_vulkan_backend_present(void)
       s_io_ns += ps3_ft_now() - t0; }
     vk_playlog_frame();
     vk_seq_frame();                  /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
+    vk_fgcap_frame();                /* (fg2) PS3RECOMP_FG_CAP (a call, no branch) */
     ps3_rl_ach_frame();              /* RecompLauncher achievements: a no-op unless it started the game */
     vk_liveab_frame();               /* (ft1) PS3_LIVEAB (a call, no branch here: the function keeps its PGO profile) */
 }
