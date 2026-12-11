@@ -5605,6 +5605,9 @@ static __attribute__((noinline)) void vk_seq_fence_done(VkFence fence)
     }
 }
 
+/* (hotfix) frame generation off for the rest of the session: the swapchain came with more images than the backend's 8
+ * (another Vulkan layer, e.g. lsfg-vk, adds its own). Read by vk_fg_present.inc. */
+static int s_fg_block;
 static int vk_fg_sc_extra(void);   /* (fx3) vk_fg_present.inc */
 static int vk_fg_fifo(void);       /* (fg2) frame generation on: FIFO */
 static int vk_create_swapchain(void)
@@ -5686,6 +5689,7 @@ static int vk_create_swapchain(void)
      * last frame's: two more */
     count += (u32)vk_fg_sc_extra();
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
+    if (count > 8) count = 8;   /* (hotfix) the backend keeps at most 8 swapchain images */
 
     static const VkCompositeAlphaFlagBitsKHR alphas[] = {
         VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
@@ -5750,6 +5754,16 @@ static int vk_create_swapchain(void)
 
     u32 n = 0;
     VK_CHECK(pvkGetSwapchainImagesKHR(s_vk.device, sc, &n, NULL), "vkGetSwapchainImagesKHR");
+    if (n > 8 && !s_fg_block && vk_fg_sc_extra() > 0) {
+        /* (hotfix) frame generation's extra images plus another layer's (e.g. lsfg-vk) went past the backend's 8: frame
+         * generation off for this session and the swapchain made again without its extra images, instead of no window */
+        VK_LOG("[fg] the swapchain came with %u images (more than 8: another Vulkan layer, e.g. lsfg-vk, adds its own): "
+               "frame generation off for this session\n", n);
+        s_fg_block = 1;
+        pvkDestroySwapchainKHR(s_vk.device, sc, NULL);
+        s_vk.swapchain = VK_NULL_HANDLE;
+        return vk_create_swapchain();
+    }
     if (n == 0 || n > 8) { VK_LOG("unsupported swapchain image count %u\n", n); return -1; }
     VK_CHECK(pvkGetSwapchainImagesKHR(s_vk.device, sc, &n, s_vk.sc_images), "vkGetSwapchainImagesKHR");
 

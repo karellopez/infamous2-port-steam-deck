@@ -393,6 +393,7 @@ static int vk_fg_sc_extra(void)
      * game's frames came in steps of 11 ms (the Deck preset uncapped: 36 real a second instead of 45). PS3RECOMP_FG_SCX=<n>. */
     static int scx = -2;
     if (scx == -2) { const char* x = getenv("PS3RECOMP_FG_SCX"); scx = x && *x ? atoi(x) : -1; }
+    if (s_fg_block) return 0;   /* (hotfix) blocked for this session */
     const int more = scx >= 0 ? scx : vk_fg_fifo() ? 4 : 2;   /* (the backend takes at most 8 images) */
     if (s_fg_opt_known) return (s_fg_opt || s_fg_was_on) && vk_fg_ready() ? more : 0;   /* the option as in effect (the menu, an A/B) */
     const char* e = getenv("PS3RECOMP_FRAMEGEN");
@@ -406,7 +407,7 @@ static int vk_fg_sc_extra(void)
 static int vk_fg_fifo_sw(void) { static int sw = -1; if (sw < 0) { const char* e = getenv("PS3RECOMP_FG_FIFO"); sw = !(e && *e == '0'); } return sw; }
 static int vk_fg_fifo(void)
 {
-    if (!vk_fg_fifo_sw() || !vk_fg_ready()) return 0;
+    if (!vk_fg_fifo_sw() || !vk_fg_ready() || s_fg_block) return 0;
     if (s_fg_opt_known) return s_fg_opt;
     const char* e = getenv("PS3RECOMP_FRAMEGEN");
     return e && *e && *e != '0';
@@ -781,7 +782,7 @@ static void vk_fg_present_begin(void)
             if (on && vk_fg_ready()) s_fg_was_on = 1;
         }
     }
-    s_fg_on_now = s_fg_opt && vk_fg_ready();
+    s_fg_on_now = s_fg_opt && vk_fg_ready() && !s_fg_block;
     if (s_fgp.lost) { s_fgp.lost = 0; if (s_vk.swapchain) vk_swapchain_lost(); }   /* (it waits for the pacing thread) */
 }
 static int fgx_image(vk_image* im, u32 w, u32 h, VkImageUsageFlags usage)
