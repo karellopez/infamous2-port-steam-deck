@@ -4,6 +4,26 @@
  * Here the list is the one provider this library carries: FSR 3.1.6 (upscalers/fsr3, MIT). No FSR 2 provider, no
  * driver-side provider (ffxProviderExternal is a never-valid stand-in on Linux). */
 #include "ffx_provider.h"
+#ifdef FFXL_FG
+/* (fx3, 2026-12-11) FFXL_FG: the same glue for libffx_fg_vk.so (tools/ffx_linux/build_ffx_fg_linux.py): its one provider is
+ * FSR 3.1.6 frame generation (framegeneration/fsr3, MIT), called without AMD's frame interpolation swapchain. */
+#include "ffx_provider_fsr3framegeneration.h"
+#include "ffx_vk.h"
+static ffxProvider* const* providers(size_t* n)
+{
+    static ffxProvider* const list[] = { &ffxProvider_Fsr3FrameGeneration::GetInstance() };
+    *n = sizeof list / sizeof list[0];
+    return list;
+}
+/* The backend's one call into AMD's swapchain (ffx_vk.cpp, with FFX_FRAMEGENERATION): only made when a configure asks
+ * for the swapchain's callbacks; the game configures with FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY and
+ * presents itself, so this never runs. Without AMD's swapchain in the library: an error, never a crash. */
+FFX_API FfxErrorCode ffxSetFrameGenerationConfigToSwapchainVK(FfxFrameGenerationConfig const* config)
+{
+    (void)config;
+    return FFX_ERROR_INVALID_ARGUMENT;
+}
+#else
 #include "ffx_provider_fsr3upscale.h"
 
 static ffxProvider* const* providers(size_t* n)
@@ -12,6 +32,7 @@ static ffxProvider* const* providers(size_t* n)
     *n = sizeof list / sizeof list[0];
     return list;
 }
+#endif
 
 ffxProvider* GetProvider(ffxStructType_t descType, uint64_t overrideId, void* device, std::optional<ffxProviderExternal>& extProviderSlot)
 {

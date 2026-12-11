@@ -326,6 +326,9 @@ if(PS3RECOMP_RSX_VULKAN)
     # AMD's FSR 3.1.6 upscaler built from the SDK's MIT source by tools/ffx_linux/build_ffx_linux.py -- here, as part of
     # every build (the target ps3recomp_ffx_linux below).
     target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_ffxup.cpp")
+    # (fx3) AMD FSR 3 frame generation (libs/video/vk_fg.cpp, the Frame generation option): stubs unless Linux with the SDK's
+    # frame generation headers; its library libffx_fg_vk.so is made below beside libffx_fsr3_vk.so
+    target_sources(ps3recomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_fg.cpp")
     if(NOT PS3RECOMP_FFX_SDK AND PS3RECOMP_VULKAN_INCLUDE_DIR)
         get_filename_component(PS3RECOMP_FFX_SDK "${PS3RECOMP_VULKAN_INCLUDE_DIR}/../../fidelityfx-sdk-2.4.0" ABSOLUTE)
     endif()
@@ -339,6 +342,12 @@ if(PS3RECOMP_RSX_VULKAN)
             target_link_libraries(ps3recomp_runtime PRIVATE ${CMAKE_DL_LIBS})
         endif()
         message(STATUS "  FSR 3.1:      AMD FidelityFX SDK found (${PS3RECOMP_FFX_SDK})")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/framegeneration/include/ffx_framegeneration.h")
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_fg.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+                         PS3RECOMP_FFXUP=1 PS3RECOMP_FG_SDK=1)
+            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_fg.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES
+                         "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/api/include" "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/framegeneration/include")
+        endif()
         # (fx2) Linux: libffx_fsr3_vk.so beside the game program (CMAKE_BINARY_DIR), made by tools/ffx_linux/build_ffx_linux.py
         # from the SDK's MIT source; its passes through Microsoft's DXC (PS3RECOMP_DXC, default the newest deps/dxc-*/bin/dxc
         # beside the SDK: FP32 + FP16, as AMD builds them), else glslang's HLSL front end (FP32 only). Made again when the
@@ -379,7 +388,23 @@ if(PS3RECOMP_RSX_VULKAN)
                 DEPENDS ${_ps3_ffx_deps}
                 COMMENT "AMD FSR 3.1 for Linux: libffx_fsr3_vk.so (about a minute)"
                 VERBATIM)
-            add_custom_target(ps3recomp_ffx_linux ALL DEPENDS "${_ps3_ffx_stamp}")
+            # (fx3) AMD FSR 3 frame generation for Linux: libffx_fg_vk.so beside the program, made the same way by
+            # tools/ffx_linux/build_ffx_fg_linux.py (the same DXC; optional: a failure is a note, the option then says it is
+            # not available). Only with the SDK's frame generation files (tools/setup.sh fetches them with the rest).
+            set(_ps3_fg_stamp)
+            if(EXISTS "${_ps3_ffx_tools}/build_ffx_fg_linux.py"
+               AND EXISTS "${PS3RECOMP_FFX_SDK}/Kits/FidelityFX/framegeneration/fsr3/internal/ffx_provider_fsr3framegeneration.cpp")
+                set(_ps3_fg_stamp "${CMAKE_BINARY_DIR}/ffx_linux_fg/libffx_fg_vk.stamp")
+                add_custom_command(OUTPUT "${_ps3_fg_stamp}"
+                    COMMAND "${Python3_EXECUTABLE}" -I "${_ps3_ffx_tools}/build_ffx_fg_linux.py" --optional
+                            --sdk "${PS3RECOMP_FFX_SDK}" --out "${CMAKE_BINARY_DIR}/ffx_linux_fg"
+                            --vk-include "${PS3RECOMP_VULKAN_INCLUDE_DIR}" --cxx "${CMAKE_CXX_COMPILER}" ${_ps3_ffx_ld}
+                            ${_ps3_ffx_dxc} --jobs ${_ps3_ffx_jobs} --install "${CMAKE_BINARY_DIR}" --stamp "${_ps3_fg_stamp}"
+                    DEPENDS ${_ps3_ffx_deps} "${_ps3_ffx_tools}/build_ffx_fg_linux.py"
+                    COMMENT "AMD FSR 3 frame generation for Linux: libffx_fg_vk.so (about half a minute)"
+                    VERBATIM)
+            endif()
+            add_custom_target(ps3recomp_ffx_linux ALL DEPENDS "${_ps3_ffx_stamp}" ${_ps3_fg_stamp})
             # the game's project adds this directory EXCLUDE_FROM_ALL: false here puts the library in the game's own "all"
             # (built beside the program's own compile, not before it)
             set_target_properties(ps3recomp_ffx_linux PROPERTIES EXCLUDE_FROM_ALL FALSE)

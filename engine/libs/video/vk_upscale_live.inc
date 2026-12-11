@@ -58,7 +58,10 @@ static void vk_live_gate(void)
     static int mvf = -1;
     if (mvf < 0) { const char* mv = getenv("PS3RECOMP_UP_MV"); const char* md = getenv("PS3RECOMP_UP_MV_DEBUG");
                    mvf = (mv && *mv == '1') || (md && *md && *md != '0'); }
-    rsx_draw_engine_set_up(s_up.on, vk_live_jitter_on() || mvf);
+    /* (fx3) frame generation needs the composite flag and the camera whatever the upscaler (its inputs: vk_fg_inputs);
+     * the jitter stays the temporal upscaler's (vk_eng_get_jitter gives 0 without one) */
+    s_fg_gate = s_fg_on_now;
+    rsx_draw_engine_set_up(s_up.on || s_fg_gate, vk_live_jitter_on() || mvf || s_fg_gate);
 }
 
 static int vk_live_apply(const char* name, const char* v)

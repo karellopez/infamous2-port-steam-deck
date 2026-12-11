@@ -210,6 +210,7 @@ static void vk_up_direct(void (*fn)(void))
 /* [up] PS3_UP_CAMERA: this frame's and last frame's camera (rsx_draw_backend.set_camera),
  * and the camera motion vectors made from them at the composite (vk_motion.inc). */
 static struct { float cur[32], prev[32]; int n_cur, n_prev, dbg, fsr2; u32 frames, n_fsr2; VkImageView view; } s_cam;
+static u32 s_fg_mv_n, s_fg_mv_used;   /* (fx3) vectors made / the count frame generation last took */
 static void vk_eng_set_camera(void* user, const float d[32])
 {
     (void)user;
@@ -258,7 +259,8 @@ static void vk_up_motion(vk_eng_obj* s)
     if (!s_cam.dbg) { const char* e = getenv("PS3RECOMP_UP_MV_DEBUG"); s_cam.dbg = e && (*e == '1' || *e == '2' || *e == '3') ? *e - '0' : -1;
                       s_cam.fsr2 = vk_postfx_upscaler() == 1 ? 1 : -1; }
     vk_barrier_all();
-    vk_postfx_motion(s_vk.cmd, z->zv.view, s->im.img, s->im.view, s->w, s->h, pc, s_cam.dbg > 0 ? s_cam.dbg : 0, &s_cam.view);
+    if (vk_postfx_motion(s_vk.cmd, z->zv.view, s->im.img, s->im.view, s->w, s->h, pc, s_cam.dbg > 0 ? s_cam.dbg : 0, &s_cam.view) == 0)
+        s_fg_mv_n++;                                  /* (fx3) this frame's vectors are made (frame generation reads them) */
     vk_bb_forget();
     vk_barrier_all();
 }
@@ -433,6 +435,63 @@ static void vk_fsr_probe(vk_eng_obj* s, vk_eng_obj* z, VkImage mvi, const vk_fsr
     s_fprobe.got[k] = 1;
 }
 
+/* (fx3) Frame generation's inputs at the composite (vk_fg.cpp vk_fg_prepare): the scene depth bound there and the camera
+ * motion vectors vk_up_motion made from it this frame, at the render size, with the camera inputs the temporal FSRs get
+ * (vk_fsr_cam_make: one call a frame). With the split (Upscaler quality on, any upscaler) from vk_up_finish; without it
+ * (Upscaler quality Off) from vk_fgc_finish below: the vectors pass then runs for frame generation alone. */
+static void vk_fg_inputs(vk_eng_obj* z, u32 w, u32 h, const vk_fsr_cam* cam)
+{
+    const VkImage mvi = vk_postfx_motion_image();
+    const int fresh = s_fg_mv_n != s_fg_mv_used;
+    s_fg_mv_used = s_fg_mv_n;
+    if (!z || !z->zv.view || z->w != w || z->h != h || !mvi || !s_cam.view || !fresh) { vk_fg_frame_skipped(); return; }
+    const vk_dlss_image zi = { z->im.img, z->zv.view, s_vk.depth_format, VK_IMAGE_ASPECT_DEPTH_BIT, VK_DS_ASPECT, w, h };
+    const vk_dlss_image mi = { mvi, s_cam.view, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_COLOR_BIT, w, h };
+    vk_barrier_all();
+    vk_gprof_stamp(GP_BGAP, w, h);
+    vk_fg_prepare(s_vk.cmd, &zi, &mi, cam);
+    vk_gprof_stamp(GP_BPASS, 10016u, h);   /* "bpass 10016x<h>": frame generation's prepare (the GPU profiler) */
+    vk_bb_forget();
+    vk_barrier_all();
+}
+/* Without the split: the composite's colour target and depth, noted at its first draw, finished (the vectors, the
+ * prepare) at the next draw, the depth's clear or the present -- as vk_up_finish (the game clears the depth after it). */
+static struct { u32 pending, depth; } s_fgc;
+static void vk_fgc_finish(void)
+{
+    const u32 src = s_fgc.pending, dep = s_fgc.depth;
+    s_fgc.pending = 0;
+    vk_eng_obj* s = vk_eng_get(src, VK_ENG_COLOR);
+    vk_eng_obj* z = dep ? vk_eng_get(dep, VK_ENG_DEPTH) : NULL;
+    if (!s || !z || !z->zv.view || z->w != s->w || z->h != s->h || !s_cam.n_cur || !s_cam.n_prev || vk_begin()) {
+        vk_fg_frame_skipped(); return;
+    }
+    vk_barrier_all();
+    const u32 keep = s_up.cdepth;
+    s_up.cdepth = dep;                                /* vk_up_motion reads the composite's depth there (no split: unused) */
+    vk_up_motion(s);
+    s_up.cdepth = keep;
+    vk_fsr_cam cam;
+    vk_fsr_cam_make(&cam, s->w, s->h);
+    z = vk_eng_get(dep, VK_ENG_DEPTH);                /* (the table may have moved) */
+    vk_fg_inputs(z, s->w, s->h, &cam);
+    vk_bb_forget();
+    vk_barrier_all();
+    if (!s_batch.recording) vk_submit_and_wait();
+}
+static void vk_fgc_finish_any(void) { if (s_fgc.pending) vk_up_direct(vk_fgc_finish); }
+static void vk_fgc_composite(int on)
+{
+    if (!s_fg_on_now) { s_fgc.pending = 0; return; }
+    if (!on) { vk_fgc_finish_any(); return; }
+    if (s_fgc.pending) return;                        /* a second composite draw in a row */
+    const u32 rt = s_eng_bound.rt[0];
+    const vk_eng_obj* s = s_eng_bound.nrt == 1u ? vk_eng_get(rt, VK_ENG_COLOR) : NULL;
+    if (!s || !s_eng_bound.depth) return;
+    s_fgc.pending = rt;
+    s_fgc.depth = s_eng_bound.depth;
+}
+
 static void vk_up_finish(void)
 {
     const u32 src = s_up.pending;
@@ -466,6 +525,8 @@ static void vk_up_finish(void)
      * post chain (AA + FSR 1) when it cannot run (no camera yet, no depth view, a device without its formats) */
     int chain = 0;
     int path = 0;                                     /* (ui1) what ran: 1 DLSS, 2 AMD's FSR, 3 FSR 2.2, 0 the post chain */
+    vk_fsr_cam fg_cam;                                /* (fx3) frame generation: the camera inputs the temporal FSR got */
+    int fg_cam_ok = 0;
     /* [up] the reactive mask both temporal upscalers read (characters + particle layer, vk_postfx_reactive) */
     VkImage rimg = VK_NULL_HANDLE; VkImageView rview = VK_NULL_HANDLE;
     if ((vk_dlss_active() || vk_postfx_upscaler() == 1) && s_cam.view && s_cam.n_prev) {
@@ -525,6 +586,7 @@ static void vk_up_finish(void)
         /* (fx1) the camera / depth inputs of this frame, ONE set for both temporal FSRs (vk_fsr_cam_make) */
         vk_fsr_cam cam;
         vk_fsr_cam_make(&cam, s->w, s->h);
+        fg_cam = cam; fg_cam_ok = 1;                  /* (fx3) (vk_fsr_cam_make once a frame: its frame clock) */
         /* [up] AMD FSR 3.1 / 4 through AMD's FSR API (vk_ffxup.cpp) first: the same inputs and jitter convention
          * as FSR 2 (it is FSR 2's successor), into a window-size storage image; FSR 2.2.1 below when it cannot run.
          * (fx2) Only when the Upscaler row asks for an AMD one (vk_postfx_temporal_fsr: FSR 3.1 / AMD's newest; the
@@ -576,6 +638,7 @@ static void vk_up_finish(void)
             chain = vk_postfx_fsr2(s_vk.cmd, s_up.lo.view, z->zv.view, s_cam.view, rview, s->w, s->h, d->w, d->h, &cam,
                                    &out, &ow, &oh) && out && ow == d->w && oh == d->h;
         if (chain && !path) path = 3;
+        fg_cam.reset = cam.reset;                     /* (fx3) a switch between the temporal FSRs reset theirs */
         if (chain) s_up_reset = 0;
         if (chain && s_cam.cur[26] > 0.5f && s_cam.n_fsr2++ < 20u) VK_LOG("[up] FSR 2: history reset (camera cut)\n");
         /* (fsr1) its GPU time as "bpass <10000 + 4 x path>x<output height>": 10008 = AMD FSR 3.1, 10012 = FSR 2.2 */
@@ -592,6 +655,10 @@ static void vk_up_finish(void)
         chain = vk_postfx_apply_split(s_vk.cmd, s_up.lo.img, s_up.lo.view, s->w, s->h, d->w, d->h, &out, &ow, &oh) &&
                 out && ow == d->w && oh == d->h;
     vk_bb_forget();                                   /* commands the barrier tracker did not see */
+    if (s_fg_on_now) {                                /* (fx3) frame generation's inputs: whatever upscaler ran */
+        if (!fg_cam_ok) vk_fsr_cam_make(&fg_cam, s->w, s->h);
+        vk_fg_inputs(s_up.cdepth ? vk_eng_get(s_up.cdepth, VK_ENG_DEPTH) : NULL, s->w, s->h, &fg_cam);
+    }
     /* (ui1) say what ran, at the first composite and whenever it changes (at most 40 lines): a temporal choice that
      * fell back to FSR 1 says why (no camera yet: the first frames and after a load; no depth of the scene's size) */
     { const int p = chain ? path : -1;
@@ -770,7 +837,7 @@ static u32 vk_up_find_particles(void)
 static void vk_eng_set_composite(void* user, int on)
 {
     (void)user;
-    if (!s_up.on) return;
+    if (!s_up.on) { vk_fgc_composite(on); return; }   /* (fx3) frame generation's inputs without the split */
     if (!on) { vk_up_finish_any(); return; }
     if (s_up.pending) return;                         /* a second composite draw in a row */
     const u32 rt = s_eng_bound.rt[0];
@@ -800,6 +867,7 @@ static void vk_up_forget(u32 handle)
     if (s_up.dsrc == handle) { s_up.dsrc = 0; s_up.dh_ok = 0; }
     if (s_up.cdepth == handle) s_up.cdepth = 0;
     if (s_up.ptex == handle) s_up.ptex = 0;
+    if (s_fgc.pending == handle || s_fgc.depth == handle) s_fgc.pending = s_fgc.depth = 0;   /* (fx3) */
 }
 
 /* [up] PS3RECOMP_UP_JITTER=1 (test switch for the temporal upscalers, upscale.md

@@ -93,6 +93,21 @@ def copy_and_patch(sdk, src):
                "                const char* e = getenv(\"PS3RECOMP_FFX_FP16\");\n"
                "                if (e && *e == '0') deviceCapabilities->fp16Supported = false;\n"
                "            }\n")
+    # (fx3, 2026-12-11) the backend's memory type pick (findMemoryTypeIndex) takes the LAST type with the asked-for flags;
+    # RADV on the Steam Deck lists after the plain device-local types one that is DEVICE_LOCAL | DEVICE_COHERENT_AMD |
+    # DEVICE_UNCACHED_AMD (type 7: GPU caches bypassed, meant for debugging tools; the spec forbids allocating it without
+    # the deviceCoherentMemory feature, which the game does not turn on). AMD's internal images went there: every access
+    # uncached, the atomic passes 10-30x slower (measured: frame generation's GAME_MOTION_VECTOR_FIELD 14.7 ms a frame).
+    # Never those types; PS3RECOMP_FFX_MEMFIX=0 = AMD's pick as it was (a comparison switch).
+    patch_once(os.path.join(src, "backend/vk/ffx_vk.cpp"),
+               "        if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & requestedProperties)) {\n",
+               "        if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & requestedProperties)) {\n"
+               "            {   /* fx3 (Linux build): never the AMD device-coherent / uncached types (PS3RECOMP_FFX_MEMFIX=0: as AMD) */\n"
+               "                static int fix = -1;\n"
+               "                if (fix < 0) { const char* e = getenv(\"PS3RECOMP_FFX_MEMFIX\"); fix = !(e && *e == '0'); }\n"
+               "                if (fix && (memProperties.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD)))\n"
+               "                    continue;\n"
+               "            }\n")
     # MSVC's 64-bit literal suffix (0x...ui64) -> ull, wherever it is in the sources compiled here
     rx = re.compile(r"\b((?:0[xX][0-9A-Fa-f']+)|(?:[0-9][0-9']*))ui64\b")
     for root, _, files in os.walk(src):

@@ -992,6 +992,8 @@ fi
 # shader compiler AMD builds its passes with (the official Linux release, SHA-256 checked; it needs glibc 2.38: on an older
 # system the passes go through glslang if this PC has glslangValidator, else FSR 3.1 is not built). None of this can stop
 # setup: without it the game is built as before and its "FSR 3.1" runs FSR 2.2.
+# (fx3, 2026-12-11) The same fetch (132 files, 2.4 MB) also gives AMD FSR 3 frame generation's source: the engine's build makes
+# libffx_fg_vk.so beside the game too (F2 > Quality > Frame generation; without it the row says it is not available).
 dxcver=1.10.2611; dxctgz=linux_dxc_2026_11_25.x86_x64.tar.gz
 dxcsha=71ee050836a94a9086dd8dfae37c7aa82e7bec55743f4601c3c38d6fb648f005
 if "$venv/bin/python" -I "$root/tools/ffx_linux/fetch_sdk.py" --dest "$deps/fidelityfx-sdk-2.4.0"; then

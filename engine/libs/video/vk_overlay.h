@@ -102,6 +102,11 @@ void vk_overlay_swapchain_changed(VkFormat format, int color_ok);
  * g_vk_overlay_active. */
 int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D extent,
                     VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access);
+/* (fx3) Frame generation: the overlay vk_overlay_draw built for this frame, recorded again on a second swapchain image
+ * (the generated frame's), never built again (no input, no frame-time sample). Returns 1 when it drew (the image then in
+ * PRESENT_SRC_KHR); 0 when vk_overlay_draw drew nothing this frame. */
+int vk_overlay_draw_again(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D extent,
+                          VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access);
 
 /* The event pump: once per pump (the chord and the timed script), and each
  * SDL_Event before the backend's own handling. Returns 1 when the overlay

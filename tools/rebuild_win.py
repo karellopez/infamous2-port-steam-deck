@@ -903,7 +903,8 @@ def step_module():
     src = os.path.dirname(os.path.abspath(os.environ["PORT_ENGINE_EXE"])) if os.environ.get("PORT_ENGINE_EXE") else engine_build_dir()
     # (fx2) Linux: AMD's FSR 3.1 built by the engine's build (engine/CMakeLists.txt ps3recomp_ffx_linux) goes with it
     # (named here, not in ENGINE_FILES: a name at the top of this file would change every lift's fingerprint)
-    engine_files = ENGINE_FILES + (() if IS_WIN else ("libffx_fsr3_vk.so", "amd_fidelityfx_LICENSE.md"))
+    # (fx3) and AMD's FSR 3 frame generation (ps3recomp_ffx_linux makes libffx_fg_vk.so beside it)
+    engine_files = ENGINE_FILES + (() if IS_WIN else ("libffx_fsr3_vk.so", "libffx_fg_vk.so", "amd_fidelityfx_LICENSE.md"))
     if os.path.normcase(os.path.abspath(src)) != os.path.normcase(os.path.abspath(build)):
         for n in engine_files:
             f = os.path.join(src, n)

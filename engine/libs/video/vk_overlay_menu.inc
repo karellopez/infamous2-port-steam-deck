@@ -780,6 +780,32 @@ static void page_graphics(Rows& R)
 #endif
           ". None of them adds fps when the CPU is the limit. Only used while Upscaler quality is on.")
        .c(3).live(V_UPSCALER).off(s_ui.upmode == 0).st(st); }
+    /* (fx3, 2026-12-11) PS3RECOMP_FRAMEGEN: AMD FSR 3 frame generation (vk_fg.cpp + rsx_vulkan_backend.c vk_fg_present.inc), a
+     * row of its own: it works with any Upscaler row choice and with Upscaler quality Off. Live. */
+    { const bool fg_here = vk_fg_ready() != 0;
+      const char* fg_why = vk_fg_why();
+      MRow& r = mrow_choice(R, "framegen", "Frame generation", vs({ "Off", "On (AMD FSR 3)" }),
+                            s_ui.framegen ? 1 : 0,
+                            [](int i) { s_ui.framegen = i == 1; apply_setting(V_FRAMEGEN, i == 1 ? "1" : "0"); });
+      std::string st;
+      if (!fg_here) st = std::string("Not available: ") + (fg_why ? fg_why : "?") + ".";
+      else if (!s_ui.framegen) st = "Off.";
+      else {
+          float fr = 0.0f, fs = 0.0f;
+          fg_rates(&fr, &fs);   /* the shown and the real frames per second over the last second */
+          st = fs > 0.0f ? sfmt("Now: %.0f frames a second drawn by the game, %.0f shown.", fr, fs)
+                         : std::string("On: it starts with the next gameplay frames (menus, movies and loading show the game's frames alone).");
+          if (s_refresh_hz > 0) st += sfmt(" This display: %d Hz: a frame rate cap of %d gives %d shown.", s_refresh_hz, s_refresh_hz / 2, (s_refresh_hz / 2) * 2);
+      }
+      r.d("Shows an extra, made-up picture between each two the game draws (AMD FSR 3 frame generation: optical flow + frame "
+          "interpolation), so motion looks smoother: up to twice the frames on screen. The game itself does not run faster: the "
+          "controls answer at the game's own frame rate, about half a frame later than with this off, and fast motion can show "
+          "small smears or doubled edges in the made-up pictures (the game's HUD is part of them; this menu and the FPS counter "
+          "are drawn on every shown picture, never made up). Best with V-Sync On or Fast and the Frame rate cap at half the "
+          "screen's refresh (45 on a 90 Hz Steam Deck OLED, 30 on the 60 Hz LCD), and only when the game already holds that cap. "
+          "Works with any Upscaler (or none). Do not use it together with Lossless Scaling's frame generation (the lsfg-vk "
+          "layer): pick one.")
+       .c(3).live(V_FRAMEGEN).off(!fg_here && !s_ui.framegen).st(st); }
     /* [aa] feat/aa: one choice for post AA + MSAA, and the thin-lines switch (vk_overlay_aa.inc) */
     { const int a = aa_choice_get();
       MRow& r = mrow_choice(R, "aa", "Anti-aliasing", vs(kAaChoiceName, AA_CHOICES), a, [](int i) { aa_choice_set(i); });

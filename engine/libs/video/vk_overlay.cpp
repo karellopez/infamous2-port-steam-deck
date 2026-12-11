@@ -33,6 +33,7 @@
 #include "mod_preview.h"                        /* [modsui] a mod's preview picture, decoded and shrunk */
 #include "vk_dlss.h"   /* [up] the Upscaler row: DLSS state */
 #include "vk_ffxup.h"  /* [up] the Upscaler row: the FSR version in use */
+#include "vk_fg.h"     /* (fx3) the Frame generation row; ImGui's vertex buffers for two draws a frame */
 #include "vk_postfx.h"
 #include "rsx_hdtex.h"   /* (hdtex) the HD texture pack */
 #include "vk_overlay_theme.h"   /* the inFAMOUS look: Hero (blue) / Infamous (red) */
@@ -181,6 +182,7 @@ enum {
     V_CROWD,                  /* [crowd] the title's street crowd, percent (cheats.cpp), live */
     V_QUALITY,                /* [preset] the Quality preset last picked: low | medium | high | ultra | custom (menu only) */
     V_HUD_SCALE,              /* (GitHub #174) the game's HUD size, percent (rsx_draw_engine.c eng_hs_*), live */
+    V_FRAMEGEN,               /* (fx3) AMD FSR 3 frame generation: 0 / 1 (vk_fg.cpp, rsx_vulkan_backend.c), live */
     V_N
 };
 static const char* const kVar[V_N] = {
@@ -205,6 +207,7 @@ static const char* const kVar[V_N] = {
     "PS3_CROWD_DENSITY",                              /* [crowd] 100 | 75 | 50 | 25 */
     "PS3_QUALITY_PRESET",                             /* [preset] vk_overlay_menu.inc kPreset; no module reads it */
     "PS3RECOMP_HUD_SCALE",                            /* (GitHub #174) percent of the game's HUD size (100 = the game's) */
+    "PS3RECOMP_FRAMEGEN",                             /* (fx3) 1 = frame generation on (default 0) */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -855,7 +858,7 @@ enum { TAB_MODS = 7, TAB_UPDATE = 8, TAB_TROPHIES = 9, TAB_CHEATS = 10, TAB_ABOU
 struct MGroup { const char* name; const char* key; int page; const char* rows; };
 static const MGroup kGroups[] = {
     { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:fov,#Advanced,0:capture" },
-    { "Quality",              "quality",   1,            "1:preset,1:res,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,#Advanced,1:up,1:thin" },
+    { "Quality",              "quality",   1,            "1:preset,1:res,1:uptech,1:upmode,1:framegen,1:aa,1:aniso,1:sharpen,1:hdtex,#Advanced,1:up,1:thin" },
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,#Advanced,1:trim" },
     { "Lighting and effects", "lighting",  5,            "5:shadowres,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,1:fbfetch,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
@@ -1364,7 +1367,7 @@ static bool vk_backend_init(void)
     ii.Queue = s_vk.queue;
     ii.DescriptorPoolSize = IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE * 8;   /* [saves] + up to 32 save icons */
     ii.MinImageCount = 2;
-    ii.ImageCount = 4;                 /* vertex buffers rotated: > frames in flight */
+    ii.ImageCount = vk_fg_wanted() ? 8 : 4;   /* vertex buffers rotated: > frames in flight; (fx3) x2 with frame generation (two draws a frame) */
     ii.PipelineInfoMain.RenderPass = s_rp;
     ii.PipelineInfoMain.Subpass = 0;
     ii.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
@@ -1567,6 +1570,7 @@ struct Ui {
     int aa, scale, aniso, upscale; float sharpen;
     int upmode;               /* [up] index in kUpMode */
     int uptech;               /* [up] the setting chosen (VK_UP_SET_*, the index in kUpTech) */
+    bool framegen;            /* (fx3) PS3RECOMP_FRAMEGEN */
     int dof;                  /* (dofov) the game's depth of field: index in kDof (rsx_draw_engine.c ENG_DOF_BLEND_FP) */
     bool edge_blur;           /* the game's own edge blur (the same pass) */
     int fov;                  /* (dofov) PS3_FOV: percent of the game's field of view (kFovMin..kFovMax) */
@@ -1611,6 +1615,7 @@ static void ui_load(void)
     { const int p = vk_postfx_upscale_mode();   /* [up] */
       s_ui.upmode = !p ? 0 : p >= 100 ? 1 : p >= 77 ? 2 : p >= 67 ? 3 : p >= 59 ? 4 : 5; }
     s_ui.uptech = vk_postfx_upscaler_setting();   /* [up] (fx2) the setting itself; the row maps it to its line */
+    { const char* e = getenv(kVar[V_FRAMEGEN]); s_ui.framegen = e && e[0] && e[0] != '0'; }   /* (fx3) */
     { const char* e = getenv(kVar[V_DOF]);   /* (dofov) 1/unset on, play = off in gameplay, 0 off */
       s_ui.dof = !e || !*e ? 0 : !strcmp(e, "0") ? 2 : (!strcmp(e, "play") || !strcmp(e, "gameplay") || !strcmp(e, "2")) ? 1 : 0; }
     { const char* e = getenv(kVar[V_FOV]);   /* (dofov) */
@@ -1892,6 +1897,22 @@ static void pads_refresh(double now)
 #include "vk_overlay_remap.inc"   /* [remap] the bindings' rules and dialogs, rebinding live (issue #6); the grid: vk_overlay_menu.inc */
 #include "vk_overlay_mouse.inc"   /* [mouse] cellPad's mouse camera setters (the rows: vk_overlay_menu.inc) */
 
+/* (fx3) frame generation's frames a second over the last second (the pacing thread's counts): shown (generated + real)
+ * and real; 0 when no generated frame came in the last second */
+static void fg_rates(float* real, float* shown)
+{
+    static double t0; static unsigned long long g0, r0, a0; static float fr, fs;
+    unsigned long long g = 0, rl = 0, al = 0;
+    vk_fg_counts(&g, &rl, &al);
+    const double t = now_s();
+    if (t0 <= 0.0 || g < g0 || rl < r0 || al < a0) { t0 = t; g0 = g; r0 = rl; a0 = al; fr = fs = 0.0f; }
+    else if (t - t0 >= 1.0) {
+        fr = (float)((double)((rl - r0) + (al - a0)) / (t - t0));
+        fs = g > g0 ? (float)((double)((g - g0) + (rl - r0) + (al - a0)) / (t - t0)) : 0.0f;
+        t0 = t; g0 = g; r0 = rl; a0 = al;
+    }
+    *real = fr; *shown = fs;
+}
 static void stats_lines(bool compact)
 {
     const Stats& st = s_stats;
@@ -1921,6 +1942,8 @@ static void stats_lines(bool compact)
     }
     if (st.low1_fps > 0) ImGui::Text("1%% low %.0f   max %.1f ms", st.low1_fps, st.max_ms);
     else ImGui::Text("max %.1f ms", st.max_ms);
+    { float fr = 0.0f, fs = 0.0f; fg_rates(&fr, &fs);   /* (fx3) the FPS above are the game's own frames */
+      if (fs > 0.0f) ImGui::Text("Frame generation: %.0f shown", fs); }
     if (s_hud_cpu || !compact) {
         CpuSample cs;
         { std::lock_guard<std::mutex> g(s_cpu_lock); cs = s_cpu; }
@@ -2590,8 +2613,31 @@ extern "C" void vk_overlay_liveab_hud(void)
         s_own = -1;
     }
 }
+static bool s_drew_last;   /* (fx3) vk_overlay_draw recorded the UI this frame (vk_overlay_draw_again may repeat it) */
+static int overlay_draw_body(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D ext,
+                             VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access);
 extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D ext,
                                VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access)
+{
+    s_drew_last = false;
+    const int r = overlay_draw_body(cmd, index, image, ext, layout, stage, access);
+    s_drew_last = r != 0;
+    return r;
+}
+static void overlay_record(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D ext,
+                           VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access);
+extern "C" int vk_overlay_draw_again(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D ext,
+                                     VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access)
+{
+    if (!s_drew_last || !s_enabled || !s_color_ok || s_failed || !s_vk_ready || !cmd || !ext.width || !ext.height) return 0;
+    std::lock_guard<std::recursive_mutex> il(s_imgui_lock);
+    ImDrawData* dd = ImGui::GetDrawData();
+    if (!dd || !dd->Valid || !fb_for(index, image, ext)) return 0;
+    overlay_record(cmd, index, image, ext, layout, stage, access);
+    return 1;
+}
+static int overlay_draw_body(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D ext,
+                             VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access)
 {
     if (!s_enabled || !s_color_ok || s_failed || !cmd || !ext.width || !ext.height) return 0;
     if (s_open && g_vk_overlay_on_worker) return 0;   /* the menu: on the RSX thread only (next frame) */
@@ -2672,7 +2718,13 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
 
     /* Save a change made in the menu soon after it, not only when it closes. */
     if (s_dirty && now - s_dirty_t > 1.0) settings_save();
-
+    overlay_record(cmd, index, image, ext, layout, stage, access);
+    return 1;
+}
+/* the draw data of the last ImGui::Render into swapchain image `index` (its render pass leaves it in PRESENT_SRC) */
+static void overlay_record(VkCommandBuffer cmd, uint32_t index, VkImage image, VkExtent2D ext,
+                           VkImageLayout layout, VkPipelineStageFlags stage, VkAccessFlags access)
+{
     VkImageMemoryBarrier b = {};
     b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     b.srcAccessMask = access;
@@ -2693,7 +2745,6 @@ extern "C" int vk_overlay_draw(VkCommandBuffer cmd, uint32_t index, VkImage imag
     p_vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
     p_vkCmdEndRenderPass(cmd);
-    return 1;
 }
 
 extern "C" void vk_overlay_shutdown(void)

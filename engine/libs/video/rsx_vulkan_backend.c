@@ -49,6 +49,7 @@
 #include <vulkan/vulkan.h>
 #include "vk_dlss.h"   /* [up] NVIDIA DLSS (stubs without the SDK) */
 #include "vk_ffxup.h"  /* [up] AMD FSR 3.1 / 4 through AMD's FSR API (stubs without the SDK) */
+#include "vk_fg.h"     /* (fx3) AMD FSR 3 frame generation (stubs without the SDK / off Linux) */
 
 #include "rsx_vulkan_backend.h"
 #include "rsx_vertex_fetch.h"
@@ -1080,12 +1081,17 @@ static int vk_load_wsi_instance_functions(void)
     return 0;
 }
 
+static void vk_qlk_install_device(void);   /* (fx3) vk_fg_present.inc: the queue lock of frame generation's pacing */
+static void vk_qlk_install_wsi(void);
+static void vk_fgp_flush(void);
+static int vk_fg_seq_size(u32* w, u32* h);   /* (fx3) PS3RECOMP_FG_SEQ's picture size */
 static int vk_load_device_functions(void)
 {
 #define LOAD_D(name) \
     if (!(p##name = (PFN_##name)pvkGetDeviceProcAddr(s_vk.device, #name))) \
         { VK_LOG("missing device function " #name "\n"); return -1; }
     VK_DEVICE_FNS(LOAD_D)
+    vk_qlk_install_device();                 /* (fx3) with frame generation's library here: before the recorder saves them */
     vk_vram_install();                       /* (lowend) before the recorder saves vkFreeMemory */
     vk_tq_install();                         /* PS3RECOMP_VK_THREADED=1 */
     return 0;
@@ -1094,6 +1100,7 @@ static int vk_load_device_functions(void)
 static int vk_load_wsi_device_functions(void)
 {
     VK_WSI_DEVICE_FNS(LOAD_D)
+    vk_qlk_install_wsi();                    /* (fx3) */
     return 0;
 }
 
@@ -4789,6 +4796,7 @@ static int vk_env_on(const char* name)
 
 static void vk_window_drop(const char* why)
 {
+    vk_fgp_flush();                              /* (fx3) frame generation's pending presents first */
     if (why) VK_LOG("window disabled, continuing headless: %s\n", why);
     if (s_vk.device && pvkDeviceWaitIdle) {
         pvkDeviceWaitIdle(s_vk.device);
@@ -5512,6 +5520,8 @@ static __attribute__((noinline)) void vk_seq_frame(void)
                 const vk_image* di = vk_disp_img();
                 s_seq.w = vk_disp_w(); s_seq.h = vk_disp_h();
                 s_seq.bgra = di->fmt == VK_FORMAT_B8G8R8A8_UNORM || di->fmt == VK_FORMAT_B8G8R8A8_SRGB;
+                { u32 fw = 0, fh = 0;   /* (fx3) PS3RECOMP_FG_SEQ: frame generation's pictures (RGBA8, the shown size) */
+                  if (vk_fg_seq_size(&fw, &fh)) { s_seq.w = fw; s_seq.h = fh; s_seq.bgra = 0; } }
                 int ok = 1;
                 for (int k = 0; k < 4 && ok; k++)
                     ok = vk_seq_host_cached(&s_seq.s[k].buf, (VkDeviceSize)s_seq.w * s_seq.h * 4u) == 0;
@@ -5589,8 +5599,10 @@ static __attribute__((noinline)) void vk_seq_fence_done(VkFence fence)
     }
 }
 
+static int vk_fg_sc_extra(void);   /* (fx3) vk_fg_present.inc */
 static int vk_create_swapchain(void)
 {
+    vk_fgp_flush();                              /* (fx3) frame generation's pending presents go to the old one first */
     VkSurfaceCapabilitiesKHR caps;
     VK_CHECK(pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_vk.phys, s_vk.surface, &caps),
              "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
@@ -5661,6 +5673,10 @@ static int vk_create_swapchain(void)
     if (!ext.width || !ext.height) return VK_SC_NO_AREA;   /* minimized: see s_sc_minimized */
 
     u32 count = caps.minImageCount + 1;
+    /* (fx3) frame generation holds two images at once (the generated frame's and the real one's; the spec lets an
+     * application count on only imageCount - minImageCount acquired at a time) while the pacing thread still holds the
+     * last frame's: two more */
+    count += (u32)vk_fg_sc_extra();
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
 
     static const VkCompositeAlphaFlagBitsKHR alphas[] = {
@@ -6117,6 +6133,7 @@ static void vk_ilp_wait_push(unsigned long long pid, VkSwapchainKHR sc)
 static void vk_ilp_wait_push(unsigned long long pid, VkSwapchainKHR sc) { (void)sc; if (pid) ilp_present_shown(pid, 0); }
 #endif
 
+#include "vk_fg_present.inc"   /* (fx3) frame generation's present: the generated frame, the overlay on it, the pacing thread */
 static void vk_present_window_body(void);
 static void vk_r5c_replay(void);
 /* (freeze) outside the async-present block below: vk_present_window uses them on every path, and builds
@@ -6155,6 +6172,9 @@ static int vk_present_async_ok(void)
 static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore acq,
                               VkImage cimg, VkImageView cview, u32 cw, u32 ch, int hold)
 {
+    vk_fg_present_begin();                      /* (fx3) the option; the pacing thread's last presents done */
+    int fg_gi = -1;                             /* (fx3) the generated frame's swapchain image, -1 none */
+    VkSemaphore fg_acq = VK_NULL_HANDLE;
     int sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
     if (hold) sc = 0;                           /* (freeze) submitted, not shown: the last picture stays */
     if (sc && s_present_dirty) {                /* [overlay] present mode / fullscreen changed live */
@@ -6185,6 +6205,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
                              &pf_img, &pf_w, &pf_h)) {
             pf_img = cimg; pf_w = cw; pf_h = ch;
         }
+        fg_gi = vk_fg_record_gen(cmd, pf_img, pf_w, pf_h, fit0, fit1, fit, &fg_acq);   /* (fx3) frame generation */
         VkImageMemoryBarrier b = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -6216,6 +6237,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         if (!ov)
             pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                   0, 0, NULL, 0, NULL, 1, &b);
+        vk_fg_finish_gen(cmd, fg_gi, ov);       /* (fx3) the same overlay on the generated frame */
         vk_luma_record(cmd, cimg, cw, ch, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
         /* (rsx5) a test's screenshot: what the window gets */
         if (s_shot.can_read_sc)
@@ -6237,7 +6259,8 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     } else {
         vk_shot_record(cmd, cimg, VK_IMAGE_LAYOUT_GENERAL, cw, ch, s_shot.disp_bgra, fence);   /* (rsx5) not shown */
     }
-    vk_seq_record(cmd, cimg, cw, ch, fence);   /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
+    if (!vk_fg_seq_record(cmd, fg_gi, fence))   /* (fx3) PS3RECOMP_FG_SEQ: frame generation's pictures instead */
+        vk_seq_record(cmd, cimg, cw, ch, fence);   /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
     /* Not shown (no swapchain, minimized, acquire failed): the frame is still
      * submitted -- its targets are read by later frames. */
     if (pvkEndCommandBuffer(cmd) != VK_SUCCESS) VK_LOG("vkEndCommandBuffer failed\n");
@@ -6251,9 +6274,18 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         si.waitSemaphoreCount = 1; si.pWaitSemaphores = &acq; si.pWaitDstStageMask = &wait_stage;
         si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_vk.sc_done[idx];
     }
+    VkSemaphore fg_w[2], fg_s[2];               /* (fx3) both swapchain images: the real frame's and the generated one's */
+    VkPipelineStageFlags fg_ws[2] = { VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT };
+    if (sc && fg_gi >= 0) {
+        fg_w[0] = acq; fg_w[1] = fg_acq; fg_s[0] = s_vk.sc_done[idx]; fg_s[1] = s_vk.sc_done[fg_gi];
+        si.waitSemaphoreCount = 2; si.pWaitSemaphores = fg_w; si.pWaitDstStageMask = fg_ws;
+        si.signalSemaphoreCount = 2; si.pSignalSemaphores = fg_s;
+    }
     pvkResetFences(s_vk.device, 1, &fence);
-    if (pvkQueueSubmit(s_vk.queue, 1, &si, fence) != VK_SUCCESS) {
-        VK_LOG("vkQueueSubmit (window, async) failed\n");
+    const VkResult fg_sr = pvkQueueSubmit(s_vk.queue, 1, &si, fence);
+    vk_fg_after_submit();                       /* (fx3) a frame generation context to go: after the frame that used it */
+    if (fg_sr != VK_SUCCESS) {
+        VK_LOG("vkQueueSubmit (window, async) failed (VkResult %d)\n", (int)fg_sr);
         /* nothing in flight: let the slot's wait find the fence signalled */
         VkSubmitInfo none = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO };
         pvkQueueSubmit(s_vk.queue, 1, &none, fence);
@@ -6262,6 +6294,16 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     }
     if (__builtin_expect(s_fs.on, 0)) vk_fs_submitted(fence, fslot);   /* (rx1) PS3RECOMP_VK_FIF_STATS */
     if (!sc) { (void)ilp_present_submitted(0); return; }   /* (input064) the probe: not shown */
+    if (fg_gi >= 0) {                           /* (fx3) both presents are the pacing thread's */
+        vk_fgp_queue(fence, (u32)fg_gi, idx);
+        (void)ilp_present_submitted(0);         /* (input064) the probe does not follow frame generation's presents */
+        return;
+    }
+    if (vk_fgp_running()) {                     /* (fx3) once frame generation ran, every present is the pacing thread's */
+        vk_fgp_queue(VK_NULL_HANDLE, VK_FGP_ALONE, idx);
+        (void)ilp_present_submitted(0);
+        return;
+    }
     VkPresentInfoKHR pi = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .waitSemaphoreCount = 1, .pWaitSemaphores = &s_vk.sc_done[idx],
@@ -6432,6 +6474,7 @@ static void vk_present_window(void)
 }
 static void vk_present_window_body(void)
 {
+    vk_fg_present_begin();                  /* (fx3) the option; the pacing thread's last presents done */
     if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;
     if (s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live */
         s_present_dirty = 0;
@@ -6477,6 +6520,8 @@ static void vk_present_window_body(void)
                          (uint32_t)(fit1.x - fit0.x), (uint32_t)(fit1.y - fit0.y), &pf_img, &pf_w, &pf_h)) {
         pf_img = di->img; pf_w = di_w; pf_h = di_h;
     }
+    VkSemaphore fg_acq = VK_NULL_HANDLE;    /* (fx3) frame generation: the generated frame's swapchain image */
+    const int fg_gi = vk_fg_record_gen(s_vk.cmd, pf_img, pf_w, pf_h, fit0, fit1, fit, &fg_acq);
 #ifdef CP1_GPU_DIAG
     if (s_gp.detail) vk_gprof_stamp(GP_POST, pf_w, pf_h);   /* (cp1/gpu2) AA + CAS / FSR apart from the window blit */
 #endif
@@ -6506,11 +6551,13 @@ static void vk_present_window_body(void)
     vk_live_test();                          /* (test) the overlay's point on this path too */
     /* [overlay] the HUD / menu on top (vk_overlay.cpp): when it draws, its render
      * pass leaves the image in PRESENT_SRC itself */
-    if (!(g_vk_overlay_active &&
+    const int ov = g_vk_overlay_active &&
           vk_overlay_draw(s_vk.cmd, idx, s_vk.sc_images[idx], s_vk.sc_extent, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT)))
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    if (!ov)
         pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                               0, 0, NULL, 0, NULL, 1, &b);
+    vk_fg_finish_gen(s_vk.cmd, fg_gi, ov);   /* (fx3) the same overlay on the generated frame */
     vk_gprof_stamp(GP_BLIT, s_vk.sc_extent.width, s_vk.sc_extent.height);
     vk_luma_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
     if (s_shot.can_read_sc)                  /* (rsx5) a test's screenshot: what the window gets */
@@ -6518,7 +6565,8 @@ static void vk_present_window_body(void)
                        s_vk.sc_extent.width, s_vk.sc_extent.height, s_shot.sc_bgra, s_vk.fence);
     else
         vk_shot_record(s_vk.cmd, di->img, VK_IMAGE_LAYOUT_GENERAL, di_w, di_h, s_shot.disp_bgra, s_vk.fence);
-    vk_seq_record(s_vk.cmd, di->img, di_w, di_h, s_vk.fence);   /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
+    if (!vk_fg_seq_record(s_vk.cmd, fg_gi, s_vk.fence))   /* (fx3) PS3RECOMP_FG_SEQ */
+        vk_seq_record(s_vk.cmd, di->img, di_w, di_h, s_vk.fence);   /* (st1) PS3RECOMP_SHOT_SEQ (a call, no branch) */
     if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { VK_LOG("vkEndCommandBuffer failed\n"); return; }
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -6532,9 +6580,18 @@ static void vk_present_window_body(void)
         .commandBufferCount = ncb, .pCommandBuffers = cbs,
         .signalSemaphoreCount = 1, .pSignalSemaphores = &s_vk.sc_done[idx],
     };
+    VkSemaphore fg_w[2], fg_s[2];           /* (fx3) both swapchain images */
+    VkPipelineStageFlags fg_ws[2] = { VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT };
+    if (fg_gi >= 0) {
+        fg_w[0] = s_vk.sem_acquire; fg_w[1] = fg_acq; fg_s[0] = s_vk.sc_done[idx]; fg_s[1] = s_vk.sc_done[fg_gi];
+        si.waitSemaphoreCount = 2; si.pWaitSemaphores = fg_w; si.pWaitDstStageMask = fg_ws;
+        si.signalSemaphoreCount = 2; si.pSignalSemaphores = fg_s;
+    }
     pvkResetFences(s_vk.device, 1, &s_vk.fence);
-    if (pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence) != VK_SUCCESS) {
-        VK_LOG("vkQueueSubmit (window) failed\n");
+    const VkResult fg_sr = pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence);
+    vk_fg_after_submit();                    /* (fx3) a frame generation context to go: after the frame that used it */
+    if (fg_sr != VK_SUCCESS) {
+        VK_LOG("vkQueueSubmit (window) failed (VkResult %d)\n", (int)fg_sr);
         if (was_batch) vk_batch_completed();   /* nothing in flight: free it anyway */
         return;
     }
@@ -6560,6 +6617,18 @@ static void vk_present_window_body(void)
 #ifdef _WIN32
     vk_rdoc_poll();
 #endif
+    if (fg_gi >= 0) {                        /* (fx3) both presents are the pacing thread's */
+        vk_fgp_queue(s_vk.fence, (u32)fg_gi, idx);
+        (void)ilp_present_submitted(0);
+        if (fif) vk_fif_advance();
+        return;
+    }
+    if (vk_fgp_running()) {                  /* (fx3) once frame generation ran, every present is the pacing thread's */
+        vk_fgp_queue(VK_NULL_HANDLE, VK_FGP_ALONE, idx);
+        (void)ilp_present_submitted(0);
+        if (fif) vk_fif_advance();
+        return;
+    }
     /* (input064) PS3_INPUT_PROBE: the frame's present id, to wait for its display */
     uint64_t ilp_pid = s_ilp_wait_fn ? ilp_present_peek() : 0;
     VkPresentIdKHR ilp_id = { .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &ilp_pid };
@@ -7599,6 +7668,7 @@ static void vk_eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
      * the depth still holds the scene. Run at the next draw it read 1.0 everywhere: vectors for
      * camera turns only, so every move (walking, falling, flying) smeared. */
     if (s_up.pending && depth == s_up.cdepth) vk_up_finish_any();
+    if (s_fgc.pending && depth == s_fgc.depth) vk_fgc_finish_any();   /* (fx3) frame generation's, without the split */
     vk_eng_obj* o = vk_eng_get(depth, VK_ENG_DEPTH);
     VkImageAspectFlags a = 0;
     if (flags & RSX_BE_CLEAR_DEPTH) a |= VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -7832,13 +7902,19 @@ static void vk_wide_bars(const vk_image* di, u32 w, u32 h)
                     2u, b, VK_FILTER_NEAREST);
 }
 static void vk_ms_stats(void);
+static void vk_live_gate(void);   /* vk_upscale_live.inc */
+static int s_fg_gate;             /* (fx3) frame generation's part of the engine's [up] gates, as last told */
 static void vk_eng_present(void* user, u32 surface)
 {
     (void)user;
     vk_bb_forget();   /* (track C) the present records elsewhere; start over behind it */
+    if (s_fg_on_now != s_fg_gate) vk_live_gate();   /* (fx3) frame generation on / off: the composite flag and the camera */
+    vk_fg_test_fs();                                /* (fx3) PS3RECOMP_FG_TEST_FS: a test's fullscreen flips */
+    vk_fg_test_up();                                /* (fx3) PS3RECOMP_FG_TEST_UP: a test's upscaler changes */
     vk_rtd_frame(surface);
     vk_ms_stats();                                      /* [aa] every 10 s */
     if (s_up.on) surface = vk_up_present_surface(surface);   /* [up] the HUD twin of a split frame */
+    else vk_fgc_finish_any();                           /* (fx3) frame generation's inputs, the composite the last draw */
     vk_eng_obj* o = vk_eng_get(surface, VK_ENG_COLOR);
     if (o && !vk_begin()) {
         /* [res] the display image is the scaled one when on (vk_disp_img) */
@@ -14304,7 +14380,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR ffx_csd = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
     int ffx_i16 = 0, ffx_gpu16 = 0;
     void* ffx_head = NULL; void** ffx_tail = NULL;   /* the features chain, put first in dci.pNext */
-    if (vk_ffxup_wanted() && props2) {
+    if ((vk_ffxup_wanted() || vk_fg_wanted()) && props2) {   /* (fx3) frame generation's passes: the same features */
         PFN_vkGetPhysicalDeviceFeatures2 gf2 = (PFN_vkGetPhysicalDeviceFeatures2)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2");
         if (!gf2) gf2 = (PFN_vkGetPhysicalDeviceFeatures2)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2KHR");
         VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR hcsd = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
@@ -14586,6 +14662,10 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         vk_ffxup_init(s_vk.phys, s_vk.device, pvkGetDeviceProcAddr,
                       (ffx_f16.shaderFloat16 ? VK_FFXUP_F16 : 0u) | (want.shaderInt16 ? VK_FFXUP_I16 : 0u) |
                       (ffx_csd.computeDerivativeGroupLinear ? VK_FFXUP_DERIV : 0u) | (ffx_gpu16 ? VK_FFXUP_GPU_F16 : 0u));
+    if (vk_fg_wanted())      /* (fx3) AMD FSR 3 frame generation: its own library, the same device features */
+        vk_fg_init(s_vk.phys, s_vk.device, pvkGetDeviceProcAddr,
+                   (ffx_f16.shaderFloat16 ? VK_FFXUP_F16 : 0u) | (want.shaderInt16 ? VK_FFXUP_I16 : 0u) |
+                   (ffx_csd.computeDerivativeGroupLinear ? VK_FFXUP_DERIV : 0u) | (ffx_gpu16 ? VK_FFXUP_GPU_F16 : 0u));
     { VkPhysicalDeviceProperties dp;   /* [up] the version the device may use */
       pvkGetPhysicalDeviceProperties(s_vk.phys, &dp);
       const u32 dv = VK_MAKE_API_VERSION(0, VK_API_VERSION_MAJOR(dp.apiVersion), VK_API_VERSION_MINOR(dp.apiVersion), 0);
@@ -14728,8 +14808,9 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         ps3_setting_register("PS3RECOMP_VK_PRESENT", vk_set_present);
         ps3_setting_register("PS3RECOMP_VK_FULLSCREEN", vk_set_fullscreen);
         ps3_setting_register("PS3RECOMP_VK_CAPTURE_FRIENDLY", vk_set_capture_friendly);
+        ps3_setting_register("PS3RECOMP_FRAMEGEN", vk_fg_set_opt);   /* (fx3) Frame generation, live */
         const vk_overlay_attach_info oi = {
-            pvkGetInstanceProcAddr, s_vk.instance, s_vk.phys, s_vk.device, s_vk.queue_family, s_vk.queue,
+            vk_qlk_gipa_or(pvkGetInstanceProcAddr), s_vk.instance, s_vk.phys, s_vk.device, s_vk.queue_family, s_vk.queue,
             s_vk.window, s_vk.width, s_vk.height };
         vk_overlay_attach(&oi);
         vk_amd_driver_check();
@@ -14869,6 +14950,9 @@ void rsx_vulkan_backend_shutdown(void)
         }
         s_vk_holding = 0;
     }
+    vk_fgp_flush();                      /* (fx3) frame generation: its presents done, its thread and context gone */
+    if (s_vk.device && pvkDeviceWaitIdle) pvkDeviceWaitIdle(s_vk.device);
+    vk_fg_teardown();
     if (s_vk.windowed || s_vk.window) vk_window_drop(NULL);
     if (s_vk.device) {
         if (pvkDeviceWaitIdle) pvkDeviceWaitIdle(s_vk.device);

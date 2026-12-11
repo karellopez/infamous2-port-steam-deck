@@ -145,6 +145,7 @@ static VKAPI_ATTR void VKAPI_CALL vk_vram_free(VkDevice d, VkDeviceMemory m, con
 /* vk_postfx.c's loader: its vkAllocateMemory / vkFreeMemory are counted too. */
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_vram_gdpa(VkDevice d, const char* name)
 {
+    { const PFN_vkVoidFunction f = vk_qlk_proc(name); if (f) return f; }   /* (fx3) frame generation's queue lock */
     if (s_vram.alloc && name) {
         if (!strcmp(name, "vkAllocateMemory")) return (PFN_vkVoidFunction)vk_vram_alloc_pfx;
         if (!strcmp(name, "vkFreeMemory"))     return (PFN_vkVoidFunction)vk_vram_free;

@@ -71,6 +71,7 @@ INI = {
     "res":       dict(ini="PS3RECOMP_RENDER_SCALE", values=("array", "kScale"), default="1"),
     "upmode":    dict(ini="PS3RECOMP_UPSCALE_MODE", values=("array", "kUpMode"), default="off"),
     "uptech":    dict(ini="PS3RECOMP_UPSCALER", values=("array", "kUpTech"), default="auto"),
+    "framegen":  dict(ini="PS3RECOMP_FRAMEGEN", values=("list", ["0", "1"]), default="0"),   # (fx3) AMD FSR 3 frame generation
     "aa":        dict(ini=["PS3RECOMP_AA", "PS3RECOMP_MSAA"], values=("multi", {"PS3RECOMP_AA": ("array", "post"), "PS3RECOMP_MSAA": ("array", "ms")}),
                       default={"PS3RECOMP_AA": "smaa", "PS3RECOMP_MSAA": "off"}),
     "thin":      dict(ini="PS3RECOMP_ALPHA_AA", values=("toggle", "on", "off"), default="off"),
