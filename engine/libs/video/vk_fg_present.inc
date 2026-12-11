@@ -148,6 +148,9 @@ static void vk_fg_gdt_set(PFN_vkGetRefreshCycleDurationGOOGLE rf, PFN_vkGetPastP
 {
     s_fg_gdt_refresh = rf;
     s_fg_gdt_past = vk_fgpw_wanted() ? past : NULL;
+    /* gamescope's WSI layer: its past times polled on the presenting thread after each present, and no present wait (a
+     * waiter thread on its swapchain beside the presents ended the game within a minute in fg2's first gamescope runs) */
+    if (s_fg_gdt_past) s_fgpl.wait_fn = NULL;
     if (rf) VK_LOG("[fg] VK_GOOGLE_display_timing: the display's refresh from the window system%s\n",
                    s_fg_gdt_past ? "; the present log gets each image's actual present time" : "");
 }
@@ -161,11 +164,9 @@ static void* fgpw_thread(void* arg)
         const u32 r = s_fgpl.qr;
         const u64 id = s_fgpl.q[r & 255u].id; const VkSwapchainKHR sc = s_fgpl.q[r & 255u].sc;
         pthread_mutex_unlock(&s_fgpl.qm);
-        const VkResult res = s_fgpl.wait_fn ? s_fgpl.wait_fn(s_vk.device, sc, id, 200000000ull) : VK_SUCCESS;
-        if (!s_fgpl.wait_fn) { struct timespec ts = { 0, 30000000 }; nanosleep(&ts, NULL); }   /* GOOGLE timings only: every 30 ms */
+        const VkResult res = s_fgpl.wait_fn(s_vk.device, sc, id, 200000000ull);
         const u64 t = ps3_ft_now();
         if (s_fgpl.wait_fn) fprintf(s_fgpl.f, "w\t%llu\t%llu\t%d\n", (unsigned long long)id, (unsigned long long)t, (int)res);
-        fgpl_past(sc);
         pthread_mutex_lock(&s_fgpl.qm);
         s_fgpl.qr = r + 1u;
         pthread_cond_broadcast(&s_fgpl.qcv);
@@ -206,7 +207,9 @@ static void fgpl_past(VkSwapchainKHR sc)
     VkPastPresentationTimingGOOGLE pt[64];
     uint32_t n = 64;
     if (s_fg_gdt_past(s_vk.device, sc, &n, pt) < 0) return;
+    static uint32_t last;                     /* (the layer may give the same entries again: each id once) */
     for (uint32_t i = 0; i < n && i < 64u; i++)
+        if (pt[i].presentID > last && (last = pt[i].presentID, 1))
         fprintf(s_fgpl.f, "t\t%u\t%llu\t%llu\t%llu\t%llu\n", pt[i].presentID, (unsigned long long)pt[i].actualPresentTime,
                 (unsigned long long)pt[i].earliestPresentTime, (unsigned long long)pt[i].presentMargin, (unsigned long long)pt[i].desiredPresentTime);
 }
@@ -218,7 +221,8 @@ static void vk_fgpl_post(int kind, u32 frame, u32 idx, u64 t0, u64 t1, u64 id, V
             (unsigned long long)t0, (unsigned long long)t1, (unsigned long long)id, (int)r, (unsigned long long)sched,
             (unsigned long long)tsub);
     pthread_mutex_unlock(&s_fgpl.m);
-    if (!id || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)) return;
+    if (s_fg_gdt_past) fgpl_past(sc);   /* the presenting thread itself: the swapchain is its own here */
+    if (!id || !s_fgpl.wait_fn || (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)) return;
     if (!s_fgpl.th_on) { s_fgpl.th_on = pthread_create(&s_fgpl.th, NULL, fgpw_thread, NULL) == 0; if (!s_fgpl.th_on) return; }
     pthread_mutex_lock(&s_fgpl.qm);
     if (s_fgpl.qw - s_fgpl.qr < 256u) { s_fgpl.q[s_fgpl.qw & 255u].id = id; s_fgpl.q[s_fgpl.qw & 255u].sc = sc; s_fgpl.qw++; }
